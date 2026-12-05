@@ -19,8 +19,44 @@ const HAIR = {
   ),
 };
 
+const FACES = {
+  round: (c) => <circle cx="50" cy="46" r="22" fill={c} />,
+  oval: (c) => <ellipse cx="50" cy="46" rx="19" ry="23" fill={c} />,
+  long: (c) => <path d="M31 40c0-14 8-18 19-18s19 4 19 18v6c0 14-9 24-19 24s-19-10-19-24z" fill={c} />,
+  square: (c) => <path d="M29 40c0-13 9-17 21-17s21 4 21 17v10c0 11-8 19-21 19s-21-8-21-19z" fill={c} />,
+  heart: (c) => <path d="M28 42c0-13 10-19 22-19s22 6 22 19c0 14-12 28-22 28S28 56 28 42z" fill={c} />,
+};
+const EYES = {
+  dot: <g fill="#1f1b2d"><circle cx="42" cy="47" r="2.2" /><circle cx="58" cy="47" r="2.2" /></g>,
+  wide: <g><circle cx="42" cy="47" r="3.6" fill="#fff" /><circle cx="58" cy="47" r="3.6" fill="#fff" /><circle cx="42.6" cy="47.4" r="2.1" fill="#1f1b2d" /><circle cx="58.6" cy="47.4" r="2.1" fill="#1f1b2d" /></g>,
+  smile: <g stroke="#1f1b2d" strokeWidth="2" fill="none" strokeLinecap="round"><path d="M39 48q3-3.5 6 0" /><path d="M55 48q3-3.5 6 0" /></g>,
+  narrow: <g fill="#1f1b2d"><rect x="38.5" y="46" width="7" height="2.6" rx="1.3" /><rect x="54.5" y="46" width="7" height="2.6" rx="1.3" /></g>,
+  lash: <g><circle cx="42" cy="47" r="2.4" fill="#1f1b2d" /><circle cx="58" cy="47" r="2.4" fill="#1f1b2d" /><path d="M38 45l-2.5-1.5M62 45l2.5-1.5" stroke="#1f1b2d" strokeWidth="1.5" strokeLinecap="round" /></g>,
+};
+const BROWS = {
+  arch: <><path d="M38 41q4-3 8-1" /><path d="M54 40q4-2 8 1" /></>,
+  flat: <><path d="M37.5 41.5h8" /><path d="M54.5 41.5h8" /></>,
+  tilt: <><path d="M38 40l8 2" /><path d="M54 41l8-3" /></>,
+};
+const MOUTHS = {
+  soft: <path d="M44 57q6 4 12 0" stroke="#1f1b2d" strokeWidth="2" fill="none" strokeLinecap="round" />,
+  grin: <path d="M42 55q8 9 16 0z" fill="#fff" stroke="#1f1b2d" strokeWidth="1.6" strokeLinejoin="round" />,
+  open: <ellipse cx="50" cy="58" rx="4" ry="3" fill="#7a2e2e" />,
+  smirk: <path d="M44 58q7 2 13-3" stroke="#1f1b2d" strokeWidth="2" fill="none" strokeLinecap="round" />,
+};
+// Backdrop shapes tie each portrait to that person's world.
+const MOTIFS = {
+  waves: <g stroke="#f26b4a" strokeWidth="1.5" fill="none" opacity=".5">{[14, 24, 34].map((y) => <path key={y} d={`M0 ${y}q8-8 16 0t16 0 16 0 16 0 16 0 16 0 16 0`} />)}</g>,
+  rings: <g stroke="#fff" strokeWidth="1.5" fill="none" opacity=".45"><circle cx="16" cy="20" r="6" /><circle cx="16" cy="20" r="12" /><circle cx="84" cy="26" r="5" /><circle cx="84" cy="26" r="10" /></g>,
+  leaves: <g fill="#386641" opacity=".45">{[[10, 18, -30], [22, 34, 20], [86, 16, 30], [78, 36, -20], [90, 56, 10], [8, 58, -10]].map(([x, y, r]) => <ellipse key={x} cx={x} cy={y} rx="7" ry="3.2" transform={`rotate(${r} ${x} ${y})`} />)}</g>,
+  pixels: <g fill="#00b4d8" opacity=".4">{[[8, 10], [16, 18], [8, 26], [84, 12], [76, 20], [88, 30], [12, 46], [86, 50]].map(([x, y]) => <rect key={`${x}${y}`} x={x} y={y} width="6" height="6" />)}</g>,
+  sun: <g stroke="#f26b4a" strokeWidth="2" opacity=".5" strokeLinecap="round"><circle cx="82" cy="18" r="8" fill="#f26b4a" stroke="none" />{[0, 45, 90, 135, 180, 225, 270, 315].map((a) => <path key={a} d="M82 5v-4" transform={`rotate(${a} 82 18)`} />)}</g>,
+  sea: <g><circle cx="18" cy="18" r="7" fill="#fff" opacity=".6" /><path d="M0 62q10-6 20 0t20 0 20 0 20 0 20 0v40H0z" fill="#219ebc" opacity=".45" /></g>,
+};
+
 export function Avatar({ look, size = 48, square = false, className = '' }) {
-  const { bg, skin, hair, style, top, extra } = look;
+  const { bg, skin, hair, style, top, extra, face, brow, eyes, mouth, motif } = look;
+  const ink = '#1f1b2d';
   return (
     <svg
       className={`avatar ${className}`}
@@ -32,14 +68,19 @@ export function Avatar({ look, size = 48, square = false, className = '' }) {
       aria-hidden="true"
     >
       <rect width="100" height="100" fill={bg} />
+      {MOTIFS[motif]}
       {style === 'long' && <path d="M24 44h52l2 40H22z" fill={hair} />}
       <path d="M12 104c0-22 16-32 38-32s38 10 38 32z" fill={top} />
       <rect x="43" y="60" width="14" height="16" rx="6" fill={skin} />
-      <circle cx="50" cy="46" r="22" fill={skin} />
+      {FACES[face]?.(skin) || <circle cx="50" cy="46" r="22" fill={skin} />}
+      <circle cx="37" cy="54" r="4" fill="#f26b4a" opacity=".18" /><circle cx="63" cy="54" r="4" fill="#f26b4a" opacity=".18" />
+      {look.freckles && <g fill="#b5532a" opacity=".55">{[[36, 52], [39, 54], [42, 52], [58, 52], [61, 54], [64, 52]].map(([x, y]) => <circle key={x} cx={x} cy={y} r=".8" />)}</g>}
+      {look.stubble && <path d="M31 54c2 14 10 18 19 18s17-4 19-18c-3 6-9 9-19 9s-16-3-19-9z" fill={ink} opacity=".12" />}
       {HAIR[style]?.(hair)}
-      <circle cx="42" cy="47" r="2.2" fill="#1f1b2d" />
-      <circle cx="58" cy="47" r="2.2" fill="#1f1b2d" />
-      <path d="M43 56q7 6 14 0" stroke="#1f1b2d" strokeWidth="2" fill="none" strokeLinecap="round" />
+      {EYES[eyes] || EYES.dot}
+      <g stroke={style === 'spiky' || hair === '#d9c8a9' ? ink : hair} strokeWidth="1.8" fill="none" strokeLinecap="round">{BROWS[brow]}</g>
+      <path d="M50 48l-2 5h3" stroke={ink} strokeWidth="1.2" fill="none" opacity=".35" strokeLinecap="round" />
+      {MOUTHS[mouth] || MOUTHS.soft}
       {extra === 'beard' && <path d="M30 50c1 18 10 22 20 22s19-4 20-22c-4 8-9 10-20 10s-16-2-20-10z" fill={hair} opacity=".9" />}
       {extra === 'glasses' && (
         <g stroke="#1f1b2d" strokeWidth="2" fill="none">
