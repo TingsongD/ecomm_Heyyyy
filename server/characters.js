@@ -22,7 +22,7 @@ export const CHARACTERS = [
     tagline: 'On air from midnight. Off air, mostly asking strangers what song they would save.',
     bio: 'Runs the 12-to-4 slot on a small community station. Collects scratched vinyl, drinks coffee at hours doctors disapprove of, and keeps a notebook of things callers say right before they hang up.',
     interests: ['music', 'coffee', 'night walks', 'books'],
-    look: { bg: '#2e4057', skin: '#8d5a3b', hair: '#1c1420', style: 'curls', top: '#f26b4a', extra: 'headphones' },
+    look: { bg: '#2e4057', skin: '#8d5a3b', hair: '#1c1420', style: 'curls', top: '#f26b4a', extra: 'headphones', face: 'round', brow: 'arch', eyes: 'wide', mouth: 'grin', motif: 'waves' },
     opener: 'Oh, we matched. Good. Quick question before anything else: what song is stuck in your head right now?',
     about: [
       'I talk to the city between midnight and four. Mostly insomniacs and one very loyal baker.',
@@ -99,7 +99,7 @@ export const CHARACTERS = [
     tagline: 'Makes bowls on weekdays and bad decisions on rock faces at the weekend.',
     bio: 'Shares a studio above a bike shop, sells mugs at two markets, and believes most problems improve after a long simmer. Has clay under his fingernails in every photo ever taken of him.',
     interests: ['ceramics', 'climbing', 'cooking', 'hiking'],
-    look: { bg: '#c9ada7', skin: '#c68e63', hair: '#2b1d14', style: 'short', top: '#3a5a40', extra: 'beard' },
+    look: { bg: '#c9ada7', skin: '#c68e63', hair: '#2b1d14', style: 'short', top: '#3a5a40', extra: 'beard', face: 'square', brow: 'flat', eyes: 'smile', mouth: 'soft', motif: 'rings' },
     opener: 'Hey. Typing with one clean finger, the rest is clay. How is your day going, honestly?',
     about: [
       'I throw pots. About one in five survives the kiln, which is a decent lesson in letting go.',
@@ -176,7 +176,7 @@ export const CHARACTERS = [
     tagline: 'Will stop mid-sentence to identify a moss. This is your only warning.',
     bio: 'Spends half the year surveying wetlands in waders and the other half arguing with spreadsheets. Keeps a life list of birds and a death list of houseplants.',
     interests: ['plants', 'hiking', 'birds', 'books'],
-    look: { bg: '#a3b18a', skin: '#f1c9a5', hair: '#b5532a', style: 'long', top: '#f2e8cf', extra: 'glasses' },
+    look: { bg: '#a3b18a', skin: '#f1c9a5', hair: '#b5532a', style: 'long', top: '#f2e8cf', extra: 'glasses', face: 'oval', brow: 'arch', eyes: 'wide', mouth: 'open', motif: 'leaves', freckles: true },
     opener: 'Hello! I am typing this from a bog, so if I vanish, a heron got me. What is the best thing you saw today?',
     about: [
       'I count plants for a living. It is exactly as glamorous as it sounds and I love it.',
@@ -253,7 +253,7 @@ export const CHARACTERS = [
     tagline: 'Three years into a game about a lighthouse. It is going great. Do not ask when it ships.',
     bio: 'Solo developer, part-time synth hoarder, full-time defender of the ramen place under his flat. Talks fast, teases faster, and remembers everything you say.',
     interests: ['games', 'sci-fi', 'ramen', 'music'],
-    look: { bg: '#3d348b', skin: '#e0ac69', hair: '#00b4d8', style: 'spiky', top: '#1f1b2d', extra: 'none' },
+    look: { bg: '#3d348b', skin: '#e0ac69', hair: '#00b4d8', style: 'spiky', top: '#1f1b2d', extra: 'none', face: 'long', brow: 'tilt', eyes: 'narrow', mouth: 'smirk', motif: 'pixels' },
     opener: 'A match! Achievement unlocked. Okay, important calibration question: do you read the tutorial or mash through it?',
     about: [
       'I make a small game about a lighthouse keeper. It has one mechanic and far too much lore.',
@@ -330,7 +330,7 @@ export const CHARACTERS = [
     tagline: 'Laminates dough at 5am, tracks Jupiter\u2019s moons at 11pm. Sleeps theoretically.',
     bio: 'Head of pastry at a twelve-table restaurant. Owns a second-hand telescope called Gerald and a passport with too few empty pages. Direct, quick, and generous with leftovers.',
     interests: ['baking', 'stars', 'travel', 'cooking'],
-    look: { bg: '#ffd166', skin: '#a9714b', hair: '#161016', style: 'bun', top: '#9d4edd', extra: 'earrings' },
+    look: { bg: '#ffd166', skin: '#a9714b', hair: '#161016', style: 'bun', top: '#9d4edd', extra: 'earrings', face: 'heart', brow: 'arch', eyes: 'lash', mouth: 'grin', motif: 'sun' },
     opener: 'Hi! I have flour on my phone, so forgive typos. Sweet or savoury? Your answer matters more than it should.',
     about: [
       'I make pastry for a living. Four hundred layers of butter before most people wake up.',
@@ -407,7 +407,7 @@ export const CHARACTERS = [
     tagline: 'Crosses the same strait forty times a week. Has not got bored of it yet.',
     bio: 'Pilots a small car ferry between the mainland and an island of nine hundred people. Reads on the night crossings, shares his sandwiches with a dog called Admiral, and says more in six words than most people do in sixty.',
     interests: ['sea', 'books', 'dogs', 'coffee'],
-    look: { bg: '#8ecae6', skin: '#eac0a0', hair: '#d9c8a9', style: 'short', top: '#023047', extra: 'cap' },
+    look: { bg: '#8ecae6', skin: '#eac0a0', hair: '#d9c8a9', style: 'short', top: '#023047', extra: 'cap', face: 'square', brow: 'flat', eyes: 'narrow', mouth: 'soft', motif: 'sea', stubble: true },
     opener: 'Evening. Between crossings, so I have twelve minutes. What kind of day has it been?',
     about: [
       'I run the island ferry. Twenty minutes across, twenty back. I know every wave by its first name.',

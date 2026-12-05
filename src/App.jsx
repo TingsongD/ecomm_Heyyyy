@@ -21,7 +21,6 @@ function useStored(key, initial) {
   return [value, setValue];
 }
 
-const SESSION_URL = 'https://app.devin.ai/sessions/4f670b0603da46e4ac4b307fe1ed5c4e';
 
 function Onboarding({ interests, onDone }) {
   const [name, setName] = useStored('wl-name', '');
@@ -240,7 +239,6 @@ export default function App() {
           <footer className="side-foot">
             <span>Hi, {me.name}</span>
             <button className="link" onClick={() => { setMenu(false); setConfirming(true); }}>Start over</button>
-            <a className="link" href={SESSION_URL} target="_blank" rel="noreferrer">Request changes</a>
           </footer>
         </div>
       </aside>

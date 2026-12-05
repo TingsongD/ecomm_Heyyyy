@@ -37,10 +37,21 @@ function NoEnergy({ wallet, rules, onWallet, notify }) {
   );
 }
 
+// Scene art behind each character's first and second date.
+const DATE_ART = {
+  juno: ['studio', 'vinyl'], mateo: ['pottery', 'summit'], wren: ['bog', 'meadow'],
+  dax: ['lighthouse', 'desk'], priya: ['stars', 'oven'], soren: ['sea', 'harbor'],
+};
+const momentKind = (t) => (/ are now /.test(t) ? 'level' : /^You went on a date/.test(t) ? 'dated' : /stopped replying|cooled off/.test(t) ? 'cold' : '');
+
 function DateModal({ match, date, onChoose, onClose }) {
   const first = match.character.name.split(' ')[0];
   return (
     <Dialog label={date.title} className="date-modal" onClose={onClose}>
+        <div className="date-art">
+          <Scene name={DATE_ART[match.character.id]?.[date.idx] || 'sea'} />
+          <Avatar look={match.character.look} size={72} />
+        </div>
         <header>
           <p className="eyebrow">A date with {first}</p>
           <h2>{date.title}</h2>
@@ -49,9 +60,9 @@ function DateModal({ match, date, onChoose, onClose }) {
         {date.outcome && <p className="outcome">{date.outcome}</p>}
         {date.finished ? (
           <>
-            <p className="muted">
-              {date.gained ? `That went well. Your relationship grew by ${date.gained}.` : 'Just as good the second time.'}
-            </p>
+            <div className={`moment ${date.gained ? 'up' : ''}`}>
+              {date.gained ? <><b>+{date.gained}</b><span>closer to {first}</span></> : <span>Just as good the second time.</span>}
+            </div>
             <button className="btn primary" data-autofocus onClick={onClose}>Back to chat</button>
           </>
         ) : (
@@ -226,7 +237,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
           <p className="day">You matched with {first}</p>
           {messages.map((m) => (
             m.sender === 'system' ? (
-              <p key={m.id} className="system">{m.text}</p>
+              <p key={m.id} className={`system ${momentKind(m.text)}`}>{momentKind(m.text) === 'level' && <Icon.heart width="16" height="16" />}{m.text}</p>
             ) : (
               <div key={m.id} id={`msg-${m.id}`} className={`msg ${m.sender}`}>
                 {m.kind === 'postcard'
