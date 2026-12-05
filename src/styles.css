@@ -108,6 +108,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .stamp { position: absolute; top: 22px; padding: 6px 14px; border: 3px solid; border-radius: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; background: #fff; }
 .stamp.like { left: 20px; color: var(--good); transform: rotate(-10deg); }
 .stamp.pass { right: 20px; color: var(--bad); transform: rotate(10deg); }
+.undo { display: block; margin: 14px auto 0; }
+.hint { margin: 10px 0 0; text-align: center; }
 .actions { display: flex; justify-content: center; gap: 28px; margin-top: 22px; }
 .round { width: 64px; height: 64px; border-radius: 50%; border: 2px solid var(--border); background: var(--surface); display: grid; place-items: center; }
 .round.pass { color: var(--text-muted); }
@@ -117,6 +119,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .tagline { font-family: var(--display); font-size: 18px; font-style: italic; margin: 8px 0 14px; }
 .empty { text-align: center; padding: 80px 20px; }
 .empty h2 { font-size: 26px; margin-bottom: 8px; }
+.empty .btn { margin: 4px; }
 
 /* Overlay */
 .overlay { position: fixed; inset: 0; background: rgba(31, 27, 45, .7); display: grid; place-items: center; padding: 20px; z-index: 20; }
@@ -202,6 +205,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   .side .brand { padding: 0; font-size: 17px; flex: 1; }
   .side-foot { order: 1; padding: 0; }
   .side-foot span { display: none; }
+  .keys-hint { display: none; }
   .side-h, .side-empty, .wallet-note, .wallet .bar, .match-text { display: none; }
   .nav span { display: none; }
   .nav { padding: 9px; }

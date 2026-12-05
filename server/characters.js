@@ -100,7 +100,7 @@ export const CHARACTERS = [
     bio: 'Shares a studio above a bike shop, sells mugs at two markets, and believes most problems improve after a long simmer. Has clay under his fingernails in every photo ever taken of him.',
     interests: ['ceramics', 'climbing', 'cooking', 'hiking'],
     look: { bg: '#c9ada7', skin: '#c68e63', hair: '#2b1d14', style: 'short', top: '#3a5a40', extra: 'beard' },
-    opener: 'Hey. Sorry for the delay, I had clay up to my elbows. How is your day going, honestly?',
+    opener: 'Hey. Typing with one clean finger, the rest is clay. How is your day going, honestly?',
     about: [
       'I throw pots. About one in five survives the kiln, which is a decent lesson in letting go.',
       'Ceramicist. I also climb, mostly so my forearms have a second reason to hurt.',

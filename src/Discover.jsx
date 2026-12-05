@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Avatar, Icon } from './Art.jsx';
 
-export default function Discover({ interests, onMatched }) {
+const STAMP = 80;
+
+export default function Discover({ interests, onMatched, notify }) {
   const [deck, setDeck] = useState(null);
   const [passed, setPassed] = useState(0);
   const [drag, setDrag] = useState({ x: 0, active: false });
   const [leaving, setLeaving] = useState(0);
   const [matched, setMatched] = useState(null);
+  const [lastPass, setLastPass] = useState(null);
   const start = useRef(0);
 
   const load = useCallback(() => api('/deck').then((d) => { setDeck(d.deck); setPassed(d.passed); }), []);
@@ -20,16 +23,32 @@ export default function Discover({ interests, onMatched }) {
     api('/swipe', { characterId: top.id, like }).then((d) => {
       setTimeout(() => {
         setDeck((dk) => dk.slice(1));
-        setPassed((p) => p + 1);
+        if (!like) setPassed((p) => p + 1);
+        setLastPass(like ? null : top);
         setLeaving(0);
         setDrag({ x: 0, active: false });
         if (d.match) { setMatched(d.match); onMatched(d.match, false); }
       }, 260);
+    }).catch(() => {
+      setLeaving(0);
+      setDrag({ x: 0, active: false });
+      notify('That did not go through. Check your connection and try again.');
     });
-  }, [top, leaving, onMatched]);
+  }, [top, leaving, onMatched, notify]);
+
+  const undo = () => {
+    const c = lastPass;
+    if (!c) return;
+    api('/swipe/undo', { characterId: c.id }).then(() => {
+      setDeck((dk) => [c, ...dk]);
+      setPassed((p) => Math.max(0, p - 1));
+      setLastPass(null);
+    }).catch((e) => notify(e.message));
+  };
 
   useEffect(() => {
     const key = (e) => {
+      if (e.key === 'Escape') setMatched(null);
       if (matched || e.target.closest('input, textarea')) return;
       if (e.key === 'ArrowRight') swipe(true);
       if (e.key === 'ArrowLeft') swipe(false);
@@ -45,7 +64,7 @@ export default function Discover({ interests, onMatched }) {
     onPointerDown: (e) => { start.current = e.clientX; e.currentTarget.setPointerCapture(e.pointerId); setDrag({ x: 0, active: true }); },
     onPointerMove: (e) => drag.active && setDrag({ x: e.clientX - start.current, active: true }),
     onPointerUp: () => {
-      if (Math.abs(drag.x) > 120) swipe(drag.x > 0);
+      if (Math.abs(drag.x) > STAMP) swipe(drag.x > 0);
       else setDrag({ x: 0, active: false });
     },
     onPointerCancel: () => setDrag({ x: 0, active: false }),
@@ -55,7 +74,7 @@ export default function Discover({ interests, onMatched }) {
     <main className="discover">
       <header className="page-head">
         <h1>Discover</h1>
-        <p className="muted">Drag the card, use the buttons, or press ← to pass and → to like.</p>
+        {top && <p className="muted">Drag the card or use the buttons<span className="keys-hint">, or press ← to pass and → to like</span>.</p>}
       </header>
 
       {top ? (
@@ -72,8 +91,8 @@ export default function Discover({ interests, onMatched }) {
               {...pointer}
             >
               <Avatar look={top.look} square className="card-art" size="100%" />
-              {x > 40 && <span className="stamp like">Like</span>}
-              {x < -40 && <span className="stamp pass">Pass</span>}
+              {x > STAMP && <span className="stamp like">Like</span>}
+              {x < -STAMP && <span className="stamp pass">Pass</span>}
               <div className="card-info">
                 <h2>{top.name.split(' ')[0]}, {top.age}</h2>
                 <p>{top.role}</p>
@@ -83,6 +102,7 @@ export default function Discover({ interests, onMatched }) {
               <button className="round pass" onClick={() => swipe(false)} aria-label="Pass"><Icon.x /></button>
               <button className="round like" onClick={() => swipe(true)} aria-label="Like"><Icon.heart /></button>
             </div>
+            {lastPass && <button className="link undo" onClick={undo}>Undo pass on {lastPass.name.split(' ')[0]}</button>}
           </div>
 
           <section className="about">
@@ -106,15 +126,16 @@ export default function Discover({ interests, onMatched }) {
       ) : (
         <div className="empty">
           <h2>You have met everyone.</h2>
-          <p className="muted">Your matches are waiting in Chats on the left.</p>
+          <p className="muted">Your matches are waiting in Chats.</p>
+          {lastPass && <button className="btn" onClick={undo}>Undo pass on {lastPass.name.split(' ')[0]}</button>}
           {passed > 0 && (
-            <button className="btn" onClick={() => api('/deck/reshuffle', {}).then(load)}>See the ones you passed again</button>
+            <button className="btn" onClick={() => api('/deck/reshuffle', {}).then(() => { setLastPass(null); load(); }).catch((e) => notify(e.message))}>See the ones you passed again</button>
           )}
         </div>
       )}
 
       {matched && (
-        <div className="overlay" role="dialog" aria-modal="true" aria-label="New match">
+        <div className="overlay" role="dialog" aria-modal="true" aria-label="New match" onClick={(e) => e.target === e.currentTarget && setMatched(null)}>
           <div className="modal match-modal">
             <Avatar look={matched.character.look} size={120} />
             <p className="eyebrow">It is a match</p>

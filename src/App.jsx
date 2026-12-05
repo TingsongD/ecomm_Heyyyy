@@ -39,6 +39,7 @@ function Onboarding({ interests, onDone }) {
         </div>
         {error && <p className="error">{error}</p>}
         <button className="btn primary big" disabled={!name.trim()}>Start meeting people</button>
+        <p className="muted small hint">{name.trim() ? 'Interests are optional.' : 'Enter a name to continue. Interests are optional.'}</p>
       </form>
     </main>
   );
@@ -146,7 +147,7 @@ export default function App() {
 
   const active = view.name === 'chat' ? matches.find((m) => m.id === view.id) : null;
   const reset = async () => {
-    if (!window.confirm('Start over? This clears your matches and chats.')) return;
+    if (!window.confirm('Start over? This clears your matches and chats. Your name, energy and gems stay.')) return;
     await api('/reset', {});
     window.location.reload();
   };
@@ -199,6 +200,7 @@ export default function App() {
         />
       ) : (
         <Discover
+          notify={notify}
           interests={me.interests}
           onMatched={(match, open) => {
             upsertMatch(match);
