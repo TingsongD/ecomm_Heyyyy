@@ -244,10 +244,11 @@ export default function App() {
           ref={chatRef}
           match={active}
           sub={view.sub}
-          onSub={(sub) => {
+          onSub={(sub, replace = false) => {
             // Closing a panel this app opened steps back over its entry, so Back does not land on the same chat twice.
-            if (!sub && view.sub && window.history.state?.inApp) window.history.back();
-            else setView({ name: 'chat', id: active.id, sub }, !sub);
+            if (!sub && !replace && view.sub && window.history.state?.inApp) window.history.back();
+            // A date takes the profile's place, so closing it returns to the conversation.
+            else setView({ name: 'chat', id: active.id, sub }, !sub || !!view.sub);
           }}
           typing={!!typing[active.id]}
           wallet={me.wallet}

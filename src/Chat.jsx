@@ -176,7 +176,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     // Resuming never charges: with no date under way on the server the address is dropped instead.
     api(`/date/${match.id}/start`, { resume: true })
       .then((d) => { setDate(d.date); onWallet(d.wallet); })
-      .catch(() => onSub(null));
+      .catch(() => onSub(null, true));
   }, [sub]);
   useEffect(() => {
     if (!panel) return undefined;
