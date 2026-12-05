@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Avatar, Icon } from './Art.jsx';
+import Dialog from './Dialog.jsx';
 
 const STAMP = 80;
 
@@ -48,8 +49,8 @@ export default function Discover({ interests, onMatched, notify }) {
 
   useEffect(() => {
     const key = (e) => {
-      if (e.key === 'Escape') setMatched(null);
-      if (matched || e.target.closest('input, textarea')) return;
+      // One swipe per key press, and only when no control has the focus.
+      if (matched || e.repeat || e.target.closest?.('button, a, input, textarea, select')) return;
       if (e.key === 'ArrowRight') swipe(true);
       if (e.key === 'ArrowLeft') swipe(false);
     };
@@ -135,18 +136,16 @@ export default function Discover({ interests, onMatched, notify }) {
       )}
 
       {matched && (
-        <div className="overlay" role="dialog" aria-modal="true" aria-label="New match" onClick={(e) => e.target === e.currentTarget && setMatched(null)}>
-          <div className="modal match-modal">
+        <Dialog label="New match" className="match-modal" onClose={() => setMatched(null)}>
             <Avatar look={matched.character.look} size={120} />
             <p className="eyebrow">It is a match</p>
             <h2>You and {matched.character.name.split(' ')[0]} are on the same wavelength.</h2>
             <p className="muted">{matched.character.name.split(' ')[0]} is already writing to you.</p>
             <div className="row">
               <button className="btn" onClick={() => setMatched(null)}>Keep looking</button>
-              <button className="btn primary" autoFocus onClick={() => { onMatched(matched, true); setMatched(null); }}>Open chat</button>
+              <button className="btn primary" data-autofocus onClick={() => { onMatched(matched, true); setMatched(null); }}>Open chat</button>
             </div>
-          </div>
-        </div>
+        </Dialog>
       )}
     </main>
   );
