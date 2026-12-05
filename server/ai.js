@@ -1,4 +1,4 @@
-// Model-written replies and generated pictures, through an OpenAI-compatible API.
+// Model-written replies, generated pictures, and voice messages heard and spoken, through an OpenAI-compatible API.
 // Everything here returns null on failure so the scripted engine takes over.
 import fs from 'node:fs';
 import { byId } from './characters.js';
@@ -106,5 +106,55 @@ async function picture(characterId, description) {
   }
 }
 
+/** Returns the words spoken in a recording ('' when there are none), or null on failure. */
+async function transcribe(mime, data) {
+  try {
+    const form = new FormData();
+    form.append('model', process.env.OPENAI_STT_MODEL || 'gpt-4o-mini-transcribe');
+    form.append('file', new Blob([data], { type: mime }), `voice.${{ mpeg: 'mp3', mp4: 'm4a' }[mime.split('/')[1]] || mime.split('/')[1]}`);
+    const res = await fetch(`${base()}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      signal: AbortSignal.timeout(30000),
+      body: form,
+    });
+    if (!res.ok) throw new Error(`/audio/transcriptions ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const { text } = await res.json();
+    if (typeof text !== 'string') throw new Error('/audio/transcriptions returned no text');
+    return text;
+  } catch (e) {
+    console.error('AI transcription failed:', e.message);
+    return null;
+  }
+}
+
+// Each character always speaks in the same voice.
+const VOICES = { juno: 'coral', mateo: 'ash', wren: 'shimmer', dax: 'echo', priya: 'sage', soren: 'onyx' };
+
+/** Returns { mime, data: Buffer } with the text spoken by the character, or null. */
+async function speak(characterId, text) {
+  const c = byId[characterId];
+  try {
+    const res = await fetch(`${base()}/audio/speech`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({
+        model: process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts',
+        voice: VOICES[characterId],
+        input: text,
+        instructions: `Speak as ${c.name}, ${c.age}, ${c.role.toLowerCase()}, leaving a relaxed, warm voice message for someone they like.`,
+        response_format: 'mp3',
+      }),
+    });
+    if (!res.ok) throw new Error(`/audio/speech ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const data = Buffer.from(await res.arrayBuffer());
+    return data.length ? { mime: 'audio/mpeg', data } : null;
+  } catch (e) {
+    console.error('AI voice failed:', e.message);
+    return null;
+  }
+}
+
 /** The AI the app uses, or null when no key is configured. */
-export const envAi = () => (process.env.OPENAI_API_KEY ? { reply, picture } : null);
+export const envAi = () => (process.env.OPENAI_API_KEY ? { reply, picture, transcribe, speak } : null);

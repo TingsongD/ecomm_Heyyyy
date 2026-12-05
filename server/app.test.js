@@ -255,3 +255,63 @@ test('with a model the reply is written from the picture and can carry a generat
   assert.equal(seen.at(-1).opts.mayPhoto, false);
   c.close();
 });
+
+test('a voice message is transcribed, answered out loud, and playable in byte ranges', async () => {
+  const VOICE = `data:audio/webm;codecs=opus;base64,${Buffer.from('recorded').toString('base64')}`;
+  const plain = await client(0);
+  await plain.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  const scripted = (await plain.call('POST', '/api/swipe', { characterId: 'juno', like: true })).body.match;
+  await settle();
+  assert.equal((await plain.call('POST', `/api/chat/${scripted.id}/send`, { voice: VOICE })).status, 503);
+  plain.close();
+
+  let heard = 'what are you listening to?';
+  let spoken = { mime: 'audio/mpeg', data: Buffer.from('0123456789') };
+  const ai = {
+    reply: async () => ({ text: 'A record I found yesterday.', photo: null }),
+    picture: async () => null,
+    transcribe: async () => heard,
+    speak: async () => spoken,
+  };
+  const c = await client(0, ai);
+  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  const { body: { match } } = await c.call('POST', '/api/swipe', { characterId: 'juno', like: true });
+  await settle();
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: 'data:text/html;base64,PGI+' })).status, 400);
+  const sent = await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.message.kind, 'voice');
+  assert.equal(sent.body.message.text, heard);
+  await settle();
+  let { body: { messages } } = await c.call('GET', `/api/chat/${match.id}/messages`);
+  const answer = messages.find((x) => x.sender === 'character' && x.kind === 'voice');
+  assert.equal(answer.text, 'A record I found yesterday.');
+  const part = await fetch(`${c.base}/api/media/${answer.meta.media}`, { headers: { cookie: c.cookie(), range: 'bytes=2-5' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-range'), 'bytes 2-5/10');
+  assert.equal(await part.text(), '2345');
+
+  // If it cannot be spoken, the reply still arrives, as text.
+  spoken = null;
+  await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE });
+  await settle();
+  ({ body: { messages } } = await c.call('GET', `/api/chat/${match.id}/messages`));
+  assert.equal(messages.filter((x) => x.kind === 'voice' && x.sender === 'character').length, 1);
+  assert.ok(messages.some((x) => x.kind === 'text' && x.text === 'A record I found yesterday.'));
+
+  // A recording with no words in it does not block the chat; it costs energy, a failed listen does not.
+  const energy = () => c.db.prepare('SELECT energy FROM users').get().energy;
+  const before = energy();
+  heard = null;
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE })).status, 502);
+  assert.equal(energy(), before);
+  heard = ' ';
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE })).status, 422);
+  assert.equal(energy(), before - 1);
+  // A long recording keeps all its words.
+  heard = 'word '.repeat(200);
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE })).body.message.text.length, 999);
+  await settle();
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { text: 'hello' })).status, 200);
+  c.close();
+});

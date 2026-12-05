@@ -173,6 +173,16 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .msg.user .picture { background: var(--ink); color: #fff; border-color: var(--ink); }
 .attached { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .attached img { width: 64px; height: 64px; object-fit: cover; border-radius: 12px; border: 1px solid var(--border); }
+.bubble.voice { display: flex; align-items: center; gap: 10px; max-width: 420px; }
+.voice audio { display: none; }
+.voice .play { color: var(--ink); background: #fff; width: 40px; height: 40px; padding: 0; flex: none; border-radius: 50%; }
+.voice-text { display: flex; flex-direction: column; gap: 2px; }
+.voice-text small { opacity: .7; font-size: 12.5px; }
+.recording { align-items: center; min-height: 44px; }
+.rec-dot { width: 12px; height: 12px; border-radius: 50%; background: #d6453d; animation: rec 1s ease-in-out infinite alternate; }
+.rec-time { flex: 1; font-variant-numeric: tabular-nums; }
+@keyframes rec { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
 .attach { width: 44px; height: 44px; padding: 0; flex: none; }
 .composer-row { display: flex; gap: 10px; align-items: flex-end; }
 .composer textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 22px; padding: 11px 16px; background: var(--bg); min-height: 44px; max-height: 160px; }
