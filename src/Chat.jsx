@@ -52,7 +52,12 @@ function DateModal({ match, date, onChoose, onClose }) {
 
 const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
   const [messages, setMessages] = useState([]);
-  const [text, setText] = useState('');
+  const draftKey = `wl-draft-${match.id}`;
+  const [text, setText] = useState(() => sessionStorage.getItem(draftKey) || '');
+  const queueKey = `wl-queued-${match.id}`;
+  const [queued, setQueued] = useState(() => sessionStorage.getItem(queueKey));
+  const boxRef = useRef(null);
+  const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
   const [date, setDate] = useState(null);
@@ -68,6 +73,13 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
     markRead();
   }), [match.id, markRead, onMatch]);
   useEffect(() => { load(); }, [load]);
+
+  // Each chat keeps its own unsent draft, across chat switches and reloads.
+  useEffect(() => {
+    if (text) sessionStorage.setItem(draftKey, text); else sessionStorage.removeItem(draftKey);
+    const el = boxRef.current;
+    if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; }
+  }, [text, draftKey]);
 
   const add = (list) => setMessages((ms) => [...ms.filter((m) => !list.some((n) => n.id === m.id)), ...list]);
 
@@ -89,18 +101,45 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, typing]);
 
   const send = async (payload) => {
-    if (busy || typing) return;
+    if (busy) {
+      if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
+      return;
+    }
+    if (typing) {
+      // Held until the reply lands, then sent.
+      if (payload.text && queued == null) { setQueued(payload.text); setText(''); }
+      return;
+    }
     setBusy(true);
     try {
-      const d = await api(`/chat/${match.id}/send`, payload);
+      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId });
       setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
       onWallet(d.wallet);
-      setText('');
+      if (payload.queued) setQueued(null);
+      else if (payload.text === text) setText('');
     } catch (e) {
-      notify(e.message);
+      const waiting = e.message.startsWith('Wait for the reply');
+      if (payload.queued && (waiting || text)) {
+        // Stays queued (and stored) until it goes through: more reply parts are coming, or the box holds a newer draft.
+        setTimeout(() => setRetry((n) => n + 1), waiting ? 1200 : 5000);
+        if (!waiting) notify(e.message);
+      } else {
+        if (payload.queued) setQueued(null);
+        if (payload.text) setText((t) => t || payload.text);
+        notify(e.message);
+      }
     }
     setBusy(false);
+    boxRef.current?.focus();
   };
+
+  useEffect(() => {
+    if (typing || busy || queued == null) return;
+    send({ text: queued, queued: true });
+  }, [typing, queued, retry]);
+  useEffect(() => {
+    if (queued == null) sessionStorage.removeItem(queueKey); else sessionStorage.setItem(queueKey, queued);
+  }, [queued, queueKey]);
 
   const unlock = (id) => api(`/messages/${id}/unlock`, {})
     .then((d) => { add([]); setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet); })
@@ -151,6 +190,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
               </div>
             )
           ))}
+          {queued != null && <div className="msg user"><p className="bubble queued">{queued}</p><small className="receipt">Sends after {first} replies</small></div>}
           {typing && <div className="msg character"><p className="bubble dots" aria-label={`${first} is typing`}><i /><i /><i /></p></div>}
           <div ref={endRef} />
         </div>
@@ -161,7 +201,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
             <button className="btn primary" onClick={rekindle}>Reach out again · {rules.rekindleCost} gems</button>
           </div>
         ) : (
-          <form className="composer" onSubmit={(e) => { e.preventDefault(); if (text.trim()) send({ text }); }}>
+          <form className="composer" onSubmit={(e) => { e.preventDefault(); if (text.trim() && queued == null) send({ text }); }}>
             {choices && (
               <div className="choices">
                 {choices.map((ch) => (
@@ -173,6 +213,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
             )}
             <div className="composer-row">
               <textarea
+                ref={boxRef}
                 rows={1}
                 value={text}
                 maxLength={500}
@@ -180,11 +221,11 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
                 disabled={noEnergy}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim()) send({ text }); }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim() && queued == null) send({ text }); }
                 }}
                 autoFocus
               />
-              <button className="btn primary send" disabled={!text.trim() || busy || typing || noEnergy} aria-label="Send"><Icon.send /></button>
+              <button className="btn primary send" disabled={!text.trim() || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
             </div>
           </form>
         )}
