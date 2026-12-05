@@ -73,7 +73,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const [messages, setMessages] = useState([]);
   const draftKey = `wl-draft-${match.id}`;
   const [text, setText] = useState(() => sessionStorage.getItem(draftKey) || '');
-  const [queued, setQueued] = useState(null);
+  const queueKey = `wl-queued-${match.id}`;
+  const [queued, setQueued] = useState(() => sessionStorage.getItem(queueKey));
   const boxRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
@@ -122,18 +123,23 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (busy) return;
     if (typing) {
       // Held until the reply lands, then sent.
-      if (payload.text) { setQueued(payload.text); setText(''); }
+      if (payload.text && queued == null) { setQueued(payload.text); setText(''); }
       return;
     }
     setBusy(true);
     try {
-      const d = await api(`/chat/${match.id}/send`, payload);
+      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId });
       setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
       onWallet(d.wallet);
       if (payload.text === text) setText('');
     } catch (e) {
-      if (payload.text && !text) setText(payload.text);
-      notify(e.message);
+      if (payload.queued && e.message.startsWith('Wait for the reply')) {
+        // The reply has more parts on the way: hold the message and try again after them.
+        setTimeout(() => setQueued((q) => q ?? payload.text), 1200);
+      } else {
+        if (payload.text) setText((t) => (t && t !== payload.text ? `${payload.text}\n${t}` : payload.text));
+        notify(e.message);
+      }
     }
     setBusy(false);
     boxRef.current?.focus();
@@ -142,8 +148,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   useEffect(() => {
     if (typing || busy || queued == null) return;
     setQueued(null);
-    send({ text: queued });
+    send({ text: queued, queued: true });
   }, [typing, busy, queued]);
+  useEffect(() => {
+    if (queued == null) sessionStorage.removeItem(queueKey); else sessionStorage.setItem(queueKey, queued);
+  }, [queued, queueKey]);
 
   const unlock = (id) => api(`/messages/${id}/unlock`, {})
     .then((d) => { add([]); setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet); })
@@ -239,7 +248,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                 disabled={noEnergy}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim()) send({ text }); }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim() && queued == null) send({ text }); }
                 }}
                 autoFocus
               />
