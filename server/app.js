@@ -394,7 +394,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
       : insertMessage(m.id, 'user', 'text', text);
     const plan = planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: levelFor(m.score).level });
     // Without a model nobody can see the picture, so the character asks about it instead of guessing.
-    if (image && !ai) plan.messages = [{ kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' }];
+    if (image && !ai) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
     if (levelFor(m.score).level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
       state.keepsakeSent = true;
       const k = MORE[c.id].keepsake;
