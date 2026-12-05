@@ -72,7 +72,7 @@ async function picture(characterId, description) {
   const c = byId[characterId];
   try {
     const data = await post('/images/generations', {
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
+      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
       size: '1024x1024',
       quality: 'low',
       prompt:
