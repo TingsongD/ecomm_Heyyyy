@@ -1,0 +1,234 @@
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { api } from './api.js';
+import { Avatar, Icon, Scene } from './Art.jsx';
+
+function Postcard({ msg, cost, onUnlock }) {
+  const locked = msg.meta.locked;
+  return (
+    <figure className={`postcard ${locked ? 'locked' : ''}`}>
+      <div className="postcard-art"><Scene name={msg.meta.scene} /></div>
+      {locked ? (
+        <button className="btn primary unlock" onClick={onUnlock}><Icon.lock /> Unlock photo · {cost} gems</button>
+      ) : (
+        <figcaption>{msg.text}</figcaption>
+      )}
+    </figure>
+  );
+}
+
+function DateModal({ match, date, onChoose, onClose }) {
+  const first = match.character.name.split(' ')[0];
+  return (
+    <div className="overlay" role="dialog" aria-modal="true" aria-label={date.title}>
+      <div className="modal date-modal">
+        <header>
+          <p className="eyebrow">A date with {first}</p>
+          <h2>{date.title}</h2>
+          <div className="bar" aria-label={`${date.progressPct}% complete`}><i style={{ width: `${date.progressPct}%` }} /></div>
+        </header>
+        {date.outcome && <p className="outcome">{date.outcome}</p>}
+        {date.finished ? (
+          <>
+            <p className="muted">
+              {date.gained ? `That went well. Your relationship grew by ${date.gained}.` : 'Just as good the second time.'}
+            </p>
+            <button className="btn primary" autoFocus onClick={onClose}>Back to chat</button>
+          </>
+        ) : (
+          <>
+            <p className="scene-text">{date.scene.text}</p>
+            <div className="date-choices">
+              {date.scene.choices.map((c) => (
+                <button key={c.id} className="btn choice" onClick={() => onChoose(c.id)}>{c.text}</button>
+              ))}
+            </div>
+            <button className="link" onClick={onClose}>Pause and finish later</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
+  const [messages, setMessages] = useState([]);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [delta, setDelta] = useState(null);
+  const [date, setDate] = useState(null);
+  const [panel, setPanel] = useState(false);
+  const endRef = useRef(null);
+  const c = match.character;
+  const first = c.name.split(' ')[0];
+
+  const markRead = useCallback(() => api(`/chat/${match.id}/read`, {}).catch(() => {}), [match.id]);
+  const load = useCallback(() => api(`/chat/${match.id}/messages`).then((d) => {
+    setMessages(d.messages);
+    onMatch({ ...d.match, unread: 0 });
+    markRead();
+  }), [match.id, markRead, onMatch]);
+  useEffect(() => { load(); }, [load]);
+
+  const add = (list) => setMessages((ms) => [...ms.filter((m) => !list.some((n) => n.id === m.id)), ...list]);
+
+  useImperativeHandle(ref, () => ({
+    reload: load,
+    onRead: (id) => id === match.id && setMessages((ms) => ms.map((m) => (m.sender === 'user' ? { ...m, seen: true } : m))),
+    onEvent: (d) => {
+      if (d.matchId !== match.id) return;
+      add(d.messages);
+      setBusy(false);
+      if (d.delta) {
+        setDelta({ n: d.delta, key: Date.now() });
+        setTimeout(() => setDelta(null), 2200);
+      }
+      if (!document.hidden) markRead();
+    },
+  }));
+
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, typing]);
+
+  const send = async (payload) => {
+    if (busy || typing) return;
+    setBusy(true);
+    try {
+      const d = await api(`/chat/${match.id}/send`, payload);
+      setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
+      onWallet(d.wallet);
+      setText('');
+    } catch (e) {
+      notify(e.message);
+    }
+    setBusy(false);
+  };
+
+  const unlock = (id) => api(`/messages/${id}/unlock`, {})
+    .then((d) => { add([]); setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet); })
+    .catch((e) => notify(e.message));
+
+  const startDate = () => api(`/date/${match.id}/start`, {})
+    .then((d) => { setDate(d.date); onWallet(d.wallet); })
+    .catch((e) => notify(e.message));
+  const chooseDate = (choiceId) => api(`/date/${match.id}/choose`, { choiceId })
+    .then((d) => { setDate(d.date); add(d.messages); onMatch({ ...d.match, unread: 0 }); onWallet(d.wallet); })
+    .catch((e) => notify(e.message));
+  const rekindle = () => api(`/chat/${match.id}/rekindle`, {})
+    .then((d) => { add([d.message]); onMatch(d.match); onWallet(d.wallet); })
+    .catch((e) => notify(e.message));
+
+  const last = messages[messages.length - 1];
+  const choices = !typing && last?.sender === 'character' ? last.meta.choices : null;
+  const lastMine = [...messages].reverse().find((m) => m.sender === 'user');
+  const lvl = match.level;
+  const span = lvl.next ? lvl.next.min - lvl.min : 1;
+  const pct = lvl.next ? Math.round(((match.score - lvl.min) / span) * 100) : 100;
+  const noEnergy = wallet.energy < 1;
+
+  return (
+    <main className={`chat ${panel ? 'panel-open' : ''}`}>
+      <section className="thread">
+        <header className="chat-head">
+          <Avatar look={c.look} size={44} />
+          <div className="chat-title">
+            <h1>{c.name}</h1>
+            <p className="muted">{typing ? 'typing…' : c.role}</p>
+          </div>
+          <span className="level-pill">{lvl.name}</span>
+          <button className="btn small panel-toggle" onClick={() => setPanel((p) => !p)}>{panel ? 'Close' : 'Profile'}</button>
+        </header>
+
+        <div className="messages" aria-live="polite">
+          <p className="day">You matched with {first}</p>
+          {messages.map((m) => (
+            m.sender === 'system' ? (
+              <p key={m.id} className="system">{m.text}</p>
+            ) : (
+              <div key={m.id} className={`msg ${m.sender}`}>
+                {m.kind === 'postcard'
+                  ? <Postcard msg={m} cost={rules.unlockCost} onUnlock={() => unlock(m.id)} />
+                  : <p className="bubble">{m.text}</p>}
+                {m === lastMine && <small className="receipt">{m.seen ? 'Read' : 'Sent'}</small>}
+              </div>
+            )
+          ))}
+          {typing && <div className="msg character"><p className="bubble dots" aria-label={`${first} is typing`}><i /><i /><i /></p></div>}
+          <div ref={endRef} />
+        </div>
+
+        {match.ended ? (
+          <div className="composer ended">
+            <p>{first} has stopped replying.</p>
+            <button className="btn primary" onClick={rekindle}>Reach out again · {rules.rekindleCost} gems</button>
+          </div>
+        ) : (
+          <form className="composer" onSubmit={(e) => { e.preventDefault(); if (text.trim()) send({ text }); }}>
+            {choices && (
+              <div className="choices">
+                {choices.map((ch) => (
+                  <button type="button" key={ch.id} className="btn choice" disabled={busy || noEnergy} onClick={() => send({ choiceId: ch.id })}>
+                    {ch.text}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="composer-row">
+              <textarea
+                rows={1}
+                value={text}
+                maxLength={500}
+                placeholder={noEnergy ? 'Out of energy. It refills over time, or refill with gems.' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
+                disabled={noEnergy}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (text.trim()) send({ text }); }
+                }}
+                autoFocus
+              />
+              <button className="btn primary send" disabled={!text.trim() || busy || typing || noEnergy} aria-label="Send"><Icon.send /></button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <aside className="profile">
+        <Avatar look={c.look} size={112} />
+        <h2>{c.name}, {c.age}</h2>
+        <p className="muted">{c.role}</p>
+
+        <section className="meter">
+          <div className="meter-head">
+            <b>{lvl.name}</b>
+            {delta && <span key={delta.key} className={`delta ${delta.n > 0 ? 'up' : 'down'}`}>{delta.n > 0 ? `+${delta.n}` : delta.n}</span>}
+          </div>
+          <div className="bar"><i style={{ width: `${pct}%` }} /></div>
+          <p className="muted small">
+            {lvl.next ? `${lvl.next.min - match.score} to ${lvl.next.name}` : 'As close as it gets.'}
+          </p>
+          <ol className="steps">
+            {levels.map((l) => <li key={l.level} className={l.level <= lvl.level ? 'done' : ''}>{l.name}</li>)}
+          </ol>
+        </section>
+
+        <section className="date-card">
+          <p className="eyebrow">Date</p>
+          <h3>{match.date.title}</h3>
+          {match.date.unlocked ? (
+            <button className="btn primary" disabled={match.ended} onClick={startDate}>
+              {match.date.active ? 'Continue date' : match.date.completed ? `Replay · ${rules.dateEnergy} energy` : `Go · ${rules.dateEnergy} energy`}
+            </button>
+          ) : (
+            <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[rules.dateMinLevel].name}.</p>
+          )}
+        </section>
+
+        <h3>About</h3>
+        <p>{c.bio}</p>
+        <div className="chips">{c.interests.map((i) => <span key={i} className="chip static">{i}</span>)}</div>
+      </aside>
+
+      {date && <DateModal match={match} date={date} onChoose={chooseDate} onClose={() => setDate(null)} />}
+    </main>
+  );
+});
+
+export default Chat;

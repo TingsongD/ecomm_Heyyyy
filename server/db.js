@@ -1,0 +1,46 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function openDb(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      interests TEXT NOT NULL DEFAULT '[]',
+      energy INTEGER NOT NULL,
+      energy_at INTEGER NOT NULL,
+      gems INTEGER NOT NULL,
+      last_claim TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS swipes (
+      user_id TEXT NOT NULL, character_id TEXT NOT NULL, liked INTEGER NOT NULL,
+      PRIMARY KEY (user_id, character_id)
+    );
+    CREATE TABLE IF NOT EXISTS matches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL, character_id TEXT NOT NULL,
+      score INTEGER NOT NULL DEFAULT 10,
+      state TEXT NOT NULL DEFAULT '{}',
+      ended INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      UNIQUE (user_id, character_id)
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER NOT NULL,
+      sender TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'text',
+      text TEXT NOT NULL,
+      meta TEXT NOT NULL DEFAULT '{}',
+      seen INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, id);
+  `);
+  return db;
+}
