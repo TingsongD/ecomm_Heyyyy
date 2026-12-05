@@ -163,12 +163,15 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const startVoice = async () => {
     if (typing) return notify(`Wait for ${first} to finish, then record.`);
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return notify('This browser cannot record voice messages.');
+    const chat = match.id;
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
       return notify('Allow the microphone to send a voice message.');
     }
+    // They may have left this chat while the browser asked about the microphone.
+    if (openChat.current !== chat || recRef.current) return stream.getTracks().forEach((t) => t.stop());
     const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
     const r = { recorder, chunks: [], keep: false, started: Date.now() };
     recorder.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
@@ -188,7 +191,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     setRec({ seconds: 0 });
   };
   // Leaving the chat drops a recording in progress.
-  useEffect(() => () => stopVoice(false), [match.id]);
+  const openChat = useRef(null);
+  useEffect(() => {
+    openChat.current = match.id;
+    return () => { openChat.current = null; stopVoice(false); };
+  }, [match.id]);
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
