@@ -1,0 +1,92 @@
+// Model-written replies and generated pictures, through an OpenAI-compatible API.
+// Everything here returns null on failure so the scripted engine takes over.
+import { byId } from './characters.js';
+
+// How each character is drawn, so their pictures stay consistent.
+const APPEARANCE = {
+  juno: 'a woman of about 29 with dark brown skin, short black curls, a round face, a coral top and headphones around her neck',
+  mateo: 'a man of about 31 with tan skin, short dark brown hair, a trimmed beard, a square face and a forest green shirt',
+  wren: 'a woman of about 27 with fair freckled skin, long copper hair, round glasses and a cream jumper',
+  dax: 'a person of about 26 with golden skin, spiky bright cyan hair, a long face and a black hoodie',
+  priya: 'a woman of about 30 with brown skin, black hair in a bun, small earrings and a purple top',
+  soren: 'a man of about 34 with fair skin, short sandy hair, light stubble, a navy captain’s cap and a navy jacket',
+};
+
+const base = () => process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+
+async function post(path, body, timeoutMs) {
+  const res = await fetch(base() + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${path} ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return res.json();
+}
+
+/**
+ * history: [{ sender, text, image? }] oldest first, where image is a data URL the user sent.
+ * Returns { text, photo } where photo is a short description of a picture to send, or null.
+ */
+async function reply(characterId, history, { levelName, userName, mayPhoto }) {
+  const c = byId[characterId];
+  const system =
+    `You are ${c.name}, ${c.age}, ${c.role}. ${c.bio} Interests: ${c.interests.join(', ')}. ` +
+    `You are texting ${userName || 'someone'}, who you matched with; your relationship is "${levelName}". ` +
+    'Reply in character in one to three short sentences. No emojis, no stage directions, never mention being an AI. ' +
+    'When they send a picture, react to what is actually in it. ' +
+    (mayPhoto
+      ? 'You can send a picture of your own: do it when they ask for one, or occasionally when showing something beats describing it. '
+      : 'Do not send a picture this time. ') +
+    'Answer with JSON only: {"reply": string, "photo": string or null}. "photo" is a one-sentence description of the picture you send ' +
+    '(what is in it and where), written about yourself in the third person if you are in it; null for no picture.';
+  const messages = history.map((m) => {
+    if (m.sender !== 'user') return { role: 'assistant', content: JSON.stringify({ reply: m.text, photo: null }) };
+    if (!m.image) return { role: 'user', content: m.text };
+    return {
+      role: 'user',
+      content: [{ type: 'text', text: m.text || 'Sent a picture.' }, { type: 'image_url', image_url: { url: m.image, detail: 'low' } }],
+    };
+  });
+  try {
+    const data = await post('/chat/completions', {
+      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+      max_tokens: 260,
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'system', content: system }, ...messages],
+    }, 20000);
+    const out = JSON.parse(data.choices?.[0]?.message?.content || '{}');
+    const text = typeof out.reply === 'string' ? out.reply.trim().slice(0, 600) : '';
+    if (!text) return null;
+    const photo = mayPhoto && typeof out.photo === 'string' && out.photo.trim() ? out.photo.trim().slice(0, 400) : null;
+    return { text, photo };
+  } catch (e) {
+    console.error('AI reply failed:', e.message);
+    return null;
+  }
+}
+
+/** Returns { mime, data: Buffer } for a picture the character sends, or null. */
+async function picture(characterId, description) {
+  const c = byId[characterId];
+  try {
+    const data = await post('/images/generations', {
+      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
+      size: '1024x1024',
+      quality: 'low',
+      prompt:
+        `${description} A candid phone snapshot sent in a chat by ${c.name.split(' ')[0]}, ${c.role.toLowerCase()}. ` +
+        `If ${c.name.split(' ')[0]} appears, they are ${APPEARANCE[characterId]}. ` +
+        'Warm, painterly illustration with natural light. No text, captions, watermarks or borders.',
+    }, 90000);
+    const b64 = data.data?.[0]?.b64_json;
+    return b64 ? { mime: 'image/png', data: Buffer.from(b64, 'base64') } : null;
+  } catch (e) {
+    console.error('AI picture failed:', e.message);
+    return null;
+  }
+}
+
+/** The AI the app uses, or null when no key is configured. */
+export const envAi = () => (process.env.OPENAI_API_KEY ? { reply, picture } : null);

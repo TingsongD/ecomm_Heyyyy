@@ -44,6 +44,10 @@ export function openDb(file) {
       user_id TEXT NOT NULL, character_id TEXT NOT NULL, level INTEGER NOT NULL,
       PRIMARY KEY (user_id, character_id)
     );
+    CREATE TABLE IF NOT EXISTS media (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS picture_log (user_id TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, id);
   `);
   return db;

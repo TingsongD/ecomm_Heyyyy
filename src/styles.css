@@ -166,6 +166,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .composer { padding: 12px 24px 18px; border-top: 1px solid var(--border); background: var(--surface); }
 .composer.ended { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .composer.ended p { margin: 0; }
+.picture { margin: 0; width: 300px; max-width: 100%; border-radius: 16px; overflow: hidden; border: 1px solid var(--border); background: var(--surface); }
+.picture a { display: block; line-height: 0; }
+.picture img { width: 100%; max-height: 380px; object-fit: cover; }
+.picture figcaption { padding: 10px 14px; font-size: 14.5px; }
+.msg.user .picture { background: var(--ink); color: #fff; border-color: var(--ink); }
+.attached { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.attached img { width: 64px; height: 64px; object-fit: cover; border-radius: 12px; border: 1px solid var(--border); }
+.attach { width: 44px; height: 44px; padding: 0; flex: none; }
 .composer-row { display: flex; gap: 10px; align-items: flex-end; }
 .composer textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 22px; padding: 11px 16px; background: var(--bg); min-height: 44px; max-height: 160px; }
 .send { width: 44px; height: 44px; padding: 0; flex: none; }

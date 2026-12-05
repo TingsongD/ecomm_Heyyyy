@@ -1,5 +1,5 @@
 // Scripted reply engine. Each character has its own lines; shared pools cover common intents.
-// If OPENAI_API_KEY is set, free-text replies are written by a model instead (see llmReply).
+// If OPENAI_API_KEY is set, free-text replies are written by a model instead (see ai.js).
 import { byId } from './characters.js';
 import { EXTRA, LEVELED } from './lines.js';
 
@@ -166,37 +166,4 @@ export function planReply(characterId, state, { text, choiceId, name, level = 0 
 /** Human-feeling delay before a message appears, in ms. */
 export function typingEta(text) {
   return Math.min(6500, 900 + text.length * 28);
-}
-
-/** Optional model-written reply for free text. Returns null on any failure so the script takes over. */
-export async function llmReply(characterId, history, levelName) {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) return null;
-  const c = byId[characterId];
-  try {
-    const res = await fetch(`${process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1'}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(15000),
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        max_tokens: 160,
-        messages: [
-          {
-            role: 'system',
-            content:
-              `You are ${c.name}, ${c.age}, ${c.role}. ${c.bio} Interests: ${c.interests.join(', ')}. ` +
-              `You are texting someone you matched with; your relationship is "${levelName}". ` +
-              'Reply in character in one to three short sentences. No emojis, no stage directions, never mention being an AI.',
-          },
-          ...history.map((m) => ({ role: m.sender === 'user' ? 'user' : 'assistant', content: m.text })),
-        ],
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.choices?.[0]?.message?.content?.trim() || null;
-  } catch {
-    return null;
-  }
 }
