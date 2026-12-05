@@ -1,9 +1,10 @@
 // Model-written replies and generated pictures, through an OpenAI-compatible API.
 // Everything here returns null on failure so the scripted engine takes over.
+import fs from 'node:fs';
 import { byId } from './characters.js';
 
-// How each character is drawn, so their pictures stay consistent.
-const APPEARANCE = {
+// How each character looks in their profile photos (public/people), which were generated from these lines.
+export const APPEARANCE = {
   juno: 'a woman of about 29 with dark brown skin, short black curls, a round face, a coral top and headphones around her neck',
   mateo: 'a man of about 31 with tan skin, short dark brown hair, a trimmed beard, a square face and a forest green shirt',
   wren: 'a woman of about 27 with fair freckled skin, long copper hair, round glasses and a cream jumper',
@@ -67,20 +68,36 @@ async function reply(characterId, history, { levelName, userName, mayPhoto }) {
   }
 }
 
-/** Returns { mime, data: Buffer } for a picture the character sends, or null. */
+const people = new URL('../public/people/', import.meta.url);
+
+/**
+ * Returns { mime, data: Buffer } for a picture the character sends, or null.
+ * It is made from their first profile photo, so the person in it is the one on their profile.
+ */
 async function picture(characterId, description) {
   const c = byId[characterId];
+  const first = c.name.split(' ')[0];
+  const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2';
+  const prompt =
+    `${description} A candid phone snapshot sent in a chat by ${first}, ${c.role.toLowerCase()}. ` +
+    `${first} is the person in the reference picture (${APPEARANCE[characterId]}): wherever ${first} appears, keep exactly the same face, hair, skin tone and build, ` +
+    `and the same painted style. If the picture described does not show ${first}, leave people out. ` +
+    'Warm, painterly illustration with natural light. No text, captions, watermarks or borders.';
   try {
-    const data = await post('/images/generations', {
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
-      size: '1024x1024',
-      quality: 'low',
-      prompt:
-        `${description} A candid phone snapshot sent in a chat by ${c.name.split(' ')[0]}, ${c.role.toLowerCase()}. ` +
-        `If ${c.name.split(' ')[0]} appears, they are ${APPEARANCE[characterId]}. ` +
-        'Warm, painterly illustration with natural light. No text, captions, watermarks or borders.',
-    }, 90000);
-    const b64 = data.data?.[0]?.b64_json;
+    const form = new FormData();
+    form.append('model', model);
+    form.append('size', '1024x1024');
+    form.append('quality', 'low');
+    form.append('image', new Blob([fs.readFileSync(new URL(`${characterId}-1.jpg`, people))], { type: 'image/jpeg' }), 'reference.jpg');
+    form.append('prompt', prompt);
+    const res = await fetch(`${base()}/images/edits`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      signal: AbortSignal.timeout(120000),
+      body: form,
+    });
+    if (!res.ok) throw new Error(`/images/edits ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const b64 = (await res.json()).data?.[0]?.b64_json;
     return b64 ? { mime: 'image/png', data: Buffer.from(b64, 'base64') } : null;
   } catch (e) {
     console.error('AI picture failed:', e.message);

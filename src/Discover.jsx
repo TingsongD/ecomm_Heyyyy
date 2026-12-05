@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { Avatar, Icon } from './Art.jsx';
+import { Avatar, Icon, Photos } from './Art.jsx';
 import Dialog from './Dialog.jsx';
 
 const STAMP = 80;
@@ -83,7 +83,7 @@ export default function Discover({ interests, onMatched, notify }) {
           <div className="stack">
             {deck[1] && (
               <div className="card behind" aria-hidden="true">
-                <Avatar look={deck[1].look} square className="card-art" size="100%" />
+                <Avatar look={deck[1].look} photo={deck[1].photos[0]} square className="card-art" size="100%" />
               </div>
             )}
             <article
@@ -91,7 +91,7 @@ export default function Discover({ interests, onMatched, notify }) {
               style={{ transform: `translateX(${x}px) rotate(${x / 28}deg)`, opacity: leaving ? 0 : 1 }}
               {...pointer}
             >
-              <Avatar look={top.look} square className="card-art" size="100%" />
+              <Avatar look={top.look} photo={top.photos[0]} square className="card-art" size="100%" />
               {x > STAMP && <span className="stamp like">Like</span>}
               {x < -STAMP && <span className="stamp pass">Pass</span>}
               <div className="card-info">
@@ -111,6 +111,7 @@ export default function Discover({ interests, onMatched, notify }) {
             <h2>{top.name}</h2>
             <p className="tagline">{top.tagline}</p>
             <p>{top.bio}</p>
+            <Photos character={top} />
             <h3>Into</h3>
             <div className="chips">
               {top.interests.map((i) => (
@@ -137,7 +138,7 @@ export default function Discover({ interests, onMatched, notify }) {
 
       {matched && (
         <Dialog label="New match" className="match-modal" onClose={() => setMatched(null)}>
-            <Avatar look={matched.character.look} size={120} />
+            <Avatar look={matched.character.look} photo={matched.character.photos[0]} size={120} />
             <p className="eyebrow">It is a match</p>
             <h2>You and {matched.character.name.split(' ')[0]} are on the same wavelength.</h2>
             <p className="muted">{matched.character.name.split(' ')[0]} is already writing to you.</p>

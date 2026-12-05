@@ -1,7 +1,7 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { api } from './api.js';
 import Dialog from './Dialog.jsx';
-import { Avatar, Icon, Scene } from './Art.jsx';
+import { Avatar, Icon, Photos, Scene } from './Art.jsx';
 
 function Postcard({ msg, cost, onUnlock }) {
   const locked = msg.meta.locked;
@@ -75,7 +75,7 @@ function DateModal({ match, date, onChoose, onClose }) {
     <Dialog label={date.title} className="date-modal" onClose={onClose}>
         <div className="date-art">
           <Scene name={DATE_ART[match.character.id]?.[date.idx] || 'sea'} />
-          <Avatar look={match.character.look} size={72} />
+          <Avatar look={match.character.look} photo={match.character.photos[0]} size={72} />
         </div>
         <header>
           <p className="eyebrow">A date with {first}</p>
@@ -262,7 +262,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     <main className={`chat ${panel ? 'panel-open' : ''}`}>
       <section className="thread">
         <header className="chat-head">
-          <Avatar look={c.look} size={44} />
+          <Avatar look={c.look} photo={c.photos[0]} size={44} />
           <div className="chat-title">
             <h1>{c.name}</h1>
             <p className="muted">{typing ? 'typing…' : c.role}</p>
@@ -342,9 +342,10 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
 
       <aside className="profile" aria-label={`${first}'s profile`}>
         <button className="btn small profile-close" onClick={() => setPanel(false)}>Close</button>
-        <Avatar look={c.look} size={112} />
+        <Avatar look={c.look} photo={c.photos[0]} size={112} />
         <h2>{c.name}, {c.age}</h2>
         <p className="muted">{c.role}</p>
+        <Photos character={c} />
 
         <section className="meter">
           <div className="meter-head">

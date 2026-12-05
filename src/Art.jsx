@@ -54,8 +54,23 @@ const MOTIFS = {
   sea: <g><circle cx="18" cy="18" r="7" fill="#fff" opacity=".6" /><path d="M0 62q10-6 20 0t20 0 20 0 20 0 20 0v40H0z" fill="#219ebc" opacity=".45" /></g>,
 };
 
-export function Avatar({ look, size = 48, square = false, className = '' }) {
+/** A character's profile photo, or the drawn avatar when they have none. */
+export function Avatar({ look, photo, size = 48, square = false, className = '' }) {
   const { bg, skin, hair, style, top, extra, face, brow, eyes, mouth, motif } = look;
+  if (photo) {
+    const small = typeof size === 'number' && size <= 160;
+    return (
+      <img
+        className={`avatar ${className}`}
+        src={small ? photo.replace('.jpg', '-s.jpg') : photo}
+        width={size}
+        height={size}
+        alt=""
+        draggable="false"
+        style={{ borderRadius: square ? 0 : '50%', objectFit: 'cover', background: bg }}
+      />
+    );
+  }
   const ink = '#1f1b2d';
   return (
     <svg
@@ -249,6 +264,20 @@ const SCENES = {
     </g>
   ),
 };
+
+/** The character's other profile photos; each opens full size. */
+export function Photos({ character }) {
+  const first = character.name.split(' ')[0];
+  return (
+    <div className="photos">
+      {character.photos.map((p, i) => (
+        <a key={p} href={p} target="_blank" rel="noreferrer" aria-label={`Open photo ${i + 1} of ${first}`}>
+          <img src={p.replace('.jpg', '-s.jpg')} alt={`${first}, photo ${i + 1}`} loading="lazy" />
+        </a>
+      ))}
+    </div>
+  );
+}
 
 export function Scene({ name }) {
   return (
