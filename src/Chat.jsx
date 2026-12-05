@@ -9,7 +9,7 @@ function Postcard({ msg, cost, onUnlock }) {
     <figure className={`postcard ${locked ? 'locked' : ''}`}>
       <div className="postcard-art">{locked ? <div className="postcard-blank" /> : <Scene name={msg.meta.scene} />}</div>
       {locked ? (
-        <button className="btn primary unlock" onClick={onUnlock}><Icon.lock /> Unlock photo · {cost} gems</button>
+        <button className="btn primary unlock" onClick={onUnlock}><Icon.lock /> Unlock photo · {msg.meta.cost || cost} gems</button>
       ) : (
         <figcaption>{msg.text}</figcaption>
       )}
@@ -162,11 +162,21 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   }, [queued, queueKey]);
 
   const unlock = (id) => api(`/messages/${id}/unlock`, {})
-    .then((d) => { add([]); setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet); })
+    .then((d) => {
+      add([]); setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet);
+      // Bring the caption into view and hand the keyboard back to the message box.
+      setTimeout(() => {
+        document.getElementById(`msg-${id}`)?.scrollIntoView({ block: 'nearest' });
+        boxRef.current?.focus({ preventScroll: true });
+      }, 50);
+    })
     .catch((e) => notify(e.message));
 
-  const startDate = () => api(`/date/${match.id}/start`, {})
-    .then((d) => { setDate(d.date); onWallet(d.wallet); onSub('date'); })
+  const startDate = (idx) => api(`/date/${match.id}/start`, { idx })
+    .then((d) => {
+      setDate(d.date); onWallet(d.wallet); onSub('date');
+      onMatch({ ...match, dates: match.dates.map((x) => ({ ...x, active: x.idx === d.date.idx })) });
+    })
     .catch((e) => notify(e.message));
   const closeDate = () => { setDate(null); onSub(null); load(); };
   // The address says a date is open (reload, Back or Forward): pick it up where it was, or drop it.
@@ -218,7 +228,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             m.sender === 'system' ? (
               <p key={m.id} className="system">{m.text}</p>
             ) : (
-              <div key={m.id} className={`msg ${m.sender}`}>
+              <div key={m.id} id={`msg-${m.id}`} className={`msg ${m.sender}`}>
                 {m.kind === 'postcard'
                   ? <Postcard msg={m} cost={rules.unlockCost} onUnlock={() => unlock(m.id)} />
                   : <p className="bubble">{m.text}</p>}
@@ -281,24 +291,45 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
           </div>
           <div className="bar"><i style={{ width: `${pct}%` }} /></div>
           <p className="muted small">
-            {lvl.next ? `${lvl.next.min - match.score} to ${lvl.next.name}` : 'As close as it gets.'}
+            {lvl.next ? `${lvl.next.min - match.score} points to ${lvl.next.name}` : 'As close as it gets.'}
           </p>
           <ol className="steps">
             {levels.map((l) => <li key={l.level} className={l.level <= lvl.level ? 'done' : ''}>{l.name}</li>)}
           </ol>
+          <details className="how">
+            <summary>How this grows</summary>
+            <ul>
+              <li>Each message earns 1 point; talking about what {first} cares about earns 3.</li>
+              <li>Repeating yourself earns nothing, and length doesn’t count.</li>
+              <li>Answers to {first}’s questions earn up to 4. Unkind messages lose 4.</li>
+              <li>A first date adds its choices plus {rules.dateBonus}.</li>
+              <li>Every new level pays {rules.levelUpGems} gems.</li>
+            </ul>
+            <p><b>{levels[rules.dateMinLevel].name}</b> opens the first date. <b>{levels[rules.secondDateLevel].name}</b> opens a second date and more personal conversation. <b>{levels[rules.keepsakeLevel].name}</b> brings a photo {first} has kept back.</p>
+          </details>
         </section>
 
-        <section className="date-card">
-          <p className="eyebrow">Date</p>
-          <h3>{match.date.title}</h3>
-          {match.date.unlocked ? (
-            <button className="btn primary" disabled={match.ended} onClick={startDate}>
-              {match.date.active ? 'Continue date' : match.date.completed ? `Replay · ${rules.dateEnergy} energy, no points` : `Go · ${rules.dateEnergy} energy`}
-            </button>
-          ) : (
-            <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[rules.dateMinLevel].name}.</p>
-          )}
-        </section>
+        {match.dates.map((dt) => (
+          <section className="date-card" key={dt.idx}>
+            <p className="eyebrow">{dt.idx ? 'Second date' : 'Date'}</p>
+            <h3>{dt.title}</h3>
+            {!dt.unlocked ? (
+              <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[dt.minLevel].name}{dt.gems ? ` · ${dt.gems} gems` : ''}.</p>
+            ) : dt.active ? (
+              <>
+                <button className="btn primary" disabled={match.ended} onClick={() => onSub('date')}>Resume date</button>
+                <p className="muted small">Already paid for. Picks up where you paused.</p>
+              </>
+            ) : (
+              <>
+                <button className="btn primary" disabled={match.ended || match.dates.some((x) => x.active)} onClick={() => startDate(dt.idx)}>
+                  {dt.completed ? `Replay · ${rules.dateEnergy} energy` : `Go · ${rules.dateEnergy} energy${dt.gems ? ` + ${dt.gems} gems` : ''}`}
+                </button>
+                {dt.completed > 0 && <p className="muted small">A replay is for the story: it adds no points.</p>}
+              </>
+            )}
+          </section>
+        ))}
 
         <h3>About</h3>
         <p>{c.bio}</p>
