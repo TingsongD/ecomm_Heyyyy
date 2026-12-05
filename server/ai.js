@@ -41,7 +41,8 @@ async function reply(characterId, history, { levelName, userName, mayPhoto }) {
       ? 'You can send a picture of your own: do it when they ask for one, or occasionally when showing something beats describing it. '
       : 'Do not send a picture this time. ') +
     'Answer with JSON only: {"reply": string, "photo": string or null}. "photo" is a one-sentence description of the picture you send ' +
-    '(what is in it and where), written about yourself in the third person if you are in it; null for no picture.';
+    '(what is in it and where), written about yourself in the third person if you are in it; null for no picture. ' +
+    `When they ask for a selfie or a picture of you, "photo" must say that ${c.name.split(' ')[0]} is in the frame, face visible.`;
   const messages = history.map((m) => {
     if (m.sender !== 'user') return { role: 'assistant', content: JSON.stringify({ reply: m.text, photo: null }) };
     if (!m.image) return { role: 'user', content: m.text };
