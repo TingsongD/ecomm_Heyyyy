@@ -1,0 +1,457 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import fs from 'node:fs';
+import { CHARACTERS, INTERESTS, LEVELS, byId, levelFor, publicCharacter } from './characters.js';
+import { planReply, typingEta, llmReply, detectIntent } from './engine.js';
+
+export const RULES = {
+  maxEnergy: 20,
+  regenMs: 3 * 60 * 1000,
+  startGems: 30,
+  dailyGems: 15,
+  levelUpGems: 10,
+  refillCost: 10,
+  unlockCost: 8,
+  rekindleCost: 20,
+  dateEnergy: 3,
+  dateMinLevel: 2,
+  dateBonus: 6,
+};
+
+export function createApp(db, { pace = 1, staticDir } = {}) {
+  const app = express();
+  app.use(express.json({ limit: '20kb' }));
+
+  const streams = new Map(); // userId -> Set<res>
+  const emit = (userId, event, data) => {
+    for (const res of streams.get(userId) || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  const q = (sql) => db.prepare(sql);
+  const now = () => Date.now();
+
+  // --- users -----------------------------------------------------------
+  function regen(user) {
+    if (user.energy >= RULES.maxEnergy) return { ...user, energy_at: now() };
+    const gained = Math.floor((now() - user.energy_at) / RULES.regenMs);
+    if (gained <= 0) return user;
+    const energy = Math.min(RULES.maxEnergy, user.energy + gained);
+    const energy_at = energy >= RULES.maxEnergy ? now() : user.energy_at + gained * RULES.regenMs;
+    q('UPDATE users SET energy = ?, energy_at = ? WHERE id = ?').run(energy, energy_at, user.id);
+    return { ...user, energy, energy_at };
+  }
+
+  function wallet(user) {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      energy: user.energy,
+      maxEnergy: RULES.maxEnergy,
+      nextEnergyAt: user.energy >= RULES.maxEnergy ? null : user.energy_at + RULES.regenMs,
+      gems: user.gems,
+      canClaim: user.last_claim !== today,
+    };
+  }
+
+  const getUser = (id) => {
+    const u = q('SELECT * FROM users WHERE id = ?').get(id);
+    return u ? regen(u) : null;
+  };
+
+  app.use('/api', (req, res, next) => {
+    const cookie = /(?:^|;\s*)wl_uid=([a-f0-9]{32})/.exec(req.headers.cookie || '');
+    let id = cookie?.[1];
+    let user = id && getUser(id);
+    if (!user) {
+      id = crypto.randomBytes(16).toString('hex');
+      q('INSERT INTO users (id, energy, energy_at, gems, created_at) VALUES (?, ?, ?, ?, ?)').run(
+        id, RULES.maxEnergy, now(), RULES.startGems, now());
+      const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
+      res.setHeader('Set-Cookie', `wl_uid=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
+      user = getUser(id);
+    }
+    req.user = user;
+    next();
+  });
+
+  const me = (user) => ({
+    name: user.name,
+    interests: JSON.parse(user.interests),
+    onboarded: !!user.name,
+    wallet: wallet(user),
+  });
+
+  app.get('/api/me', (req, res) => {
+    res.json({ me: me(req.user), interests: INTERESTS, levels: LEVELS, rules: RULES });
+  });
+
+  app.post('/api/onboarding', (req, res) => {
+    const name = String(req.body.name || '').trim().slice(0, 30);
+    if (!name) return res.status(400).json({ error: 'Tell us what to call you.' });
+    const interests = (Array.isArray(req.body.interests) ? req.body.interests : []).filter((i) => INTERESTS.includes(i));
+    q('UPDATE users SET name = ?, interests = ? WHERE id = ?').run(name, JSON.stringify(interests), req.user.id);
+    res.json({ me: me(getUser(req.user.id)) });
+  });
+
+  app.post('/api/reset', (req, res) => {
+    const ids = q('SELECT id FROM matches WHERE user_id = ?').all(req.user.id).map((m) => m.id);
+    for (const id of ids) q('DELETE FROM messages WHERE match_id = ?').run(id);
+    q('DELETE FROM matches WHERE user_id = ?').run(req.user.id);
+    q('DELETE FROM swipes WHERE user_id = ?').run(req.user.id);
+    q('DELETE FROM users WHERE id = ?').run(req.user.id);
+    res.setHeader('Set-Cookie', 'wl_uid=; Path=/; Max-Age=0');
+    res.json({ ok: true });
+  });
+
+  // --- wallet ----------------------------------------------------------
+  const spendGems = (user, n) => {
+    if (user.gems < n) return false;
+    q('UPDATE users SET gems = gems - ? WHERE id = ?').run(n, user.id);
+    return true;
+  };
+  const pushWallet = (userId) => emit(userId, 'wallet', wallet(getUser(userId)));
+
+  app.post('/api/gems/claim', (req, res) => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (req.user.last_claim === today) return res.status(409).json({ error: 'Already claimed today.' });
+    q('UPDATE users SET gems = gems + ?, last_claim = ? WHERE id = ?').run(RULES.dailyGems, today, req.user.id);
+    res.json({ wallet: wallet(getUser(req.user.id)) });
+  });
+
+  app.post('/api/energy/refill', (req, res) => {
+    if (req.user.energy >= RULES.maxEnergy) return res.status(409).json({ error: 'Energy is already full.' });
+    if (!spendGems(req.user, RULES.refillCost)) return res.status(402).json({ error: 'Not enough gems.' });
+    q('UPDATE users SET energy = ?, energy_at = ? WHERE id = ?').run(RULES.maxEnergy, now(), req.user.id);
+    res.json({ wallet: wallet(getUser(req.user.id)) });
+  });
+
+  // --- deck ------------------------------------------------------------
+  app.get('/api/deck', (req, res) => {
+    const swiped = new Set(q('SELECT character_id FROM swipes WHERE user_id = ?').all(req.user.id).map((s) => s.character_id));
+    const mine = JSON.parse(req.user.interests);
+    const deck = CHARACTERS.filter((c) => !swiped.has(c.id))
+      .map((c) => ({ ...publicCharacter(c), shared: c.interests.filter((i) => mine.includes(i)) }))
+      .sort((a, b) => b.shared.length - a.shared.length);
+    res.json({ deck, passed: [...swiped].length });
+  });
+
+  app.post('/api/deck/reshuffle', (req, res) => {
+    q('DELETE FROM swipes WHERE user_id = ? AND liked = 0').run(req.user.id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/swipe', (req, res) => {
+    const c = byId[req.body.characterId];
+    if (!c) return res.status(404).json({ error: 'Unknown character.' });
+    const liked = req.body.like ? 1 : 0;
+    q('INSERT OR REPLACE INTO swipes (user_id, character_id, liked) VALUES (?, ?, ?)').run(req.user.id, c.id, liked);
+    if (!liked) return res.json({ match: null });
+    q('INSERT OR IGNORE INTO matches (user_id, character_id, created_at) VALUES (?, ?, ?)').run(req.user.id, c.id, now());
+    const match = q('SELECT * FROM matches WHERE user_id = ? AND character_id = ?').get(req.user.id, c.id);
+    const count = q('SELECT COUNT(*) AS n FROM messages WHERE match_id = ?').get(match.id).n;
+    if (!count) deliver(match.id, [{ kind: 'text', text: c.opener }], 0, 1500);
+    res.json({ match: matchView(match) });
+  });
+
+  // --- matches & chat --------------------------------------------------
+  const msgView = (m) => {
+    let meta = JSON.parse(m.meta);
+    // A locked postcard reveals neither its caption nor which picture it is.
+    if (m.kind === 'postcard' && meta.locked) meta = { locked: true };
+    return {
+      id: m.id, matchId: m.match_id, sender: m.sender, kind: m.kind, meta, at: m.created_at, seen: !!m.seen,
+      text: m.kind === 'postcard' && meta.locked ? '' : m.text,
+    };
+  };
+
+  function matchView(m) {
+    const state = JSON.parse(m.state);
+    const last = q('SELECT * FROM messages WHERE match_id = ? ORDER BY id DESC LIMIT 1').get(m.id);
+    const unread = q("SELECT COUNT(*) AS n FROM messages WHERE match_id = ? AND sender != 'user' AND seen = 0").get(m.id).n;
+    const c = byId[m.character_id];
+    const d = state.date;
+    return {
+      id: m.id,
+      character: publicCharacter(c),
+      score: m.score,
+      level: levelFor(m.score),
+      ended: !!m.ended,
+      unread,
+      last: last ? msgView(last) : null,
+      date: {
+        title: c.date.title,
+        unlocked: levelFor(m.score).level >= RULES.dateMinLevel,
+        completed: state.datesDone || 0,
+        active: d ? dateScene(c, d) : null,
+      },
+    };
+  }
+
+  const ownMatch = (req, res) => {
+    const m = q('SELECT * FROM matches WHERE id = ? AND user_id = ?').get(Number(req.params.id), req.user.id);
+    if (!m) res.status(404).json({ error: 'No such chat.' });
+    return m;
+  };
+
+  app.get('/api/matches', (req, res) => {
+    const rows = q('SELECT * FROM matches WHERE user_id = ?').all(req.user.id);
+    const list = rows.map(matchView).sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
+    res.json({ matches: list });
+  });
+
+  app.get('/api/chat/:id/messages', (req, res) => {
+    const m = ownMatch(req, res);
+    if (!m) return;
+    const rows = q('SELECT * FROM messages WHERE match_id = ? ORDER BY id').all(m.id);
+    res.json({ messages: rows.map(msgView), match: matchView(m), typing: replying.has(m.id) });
+  });
+
+  app.post('/api/chat/:id/read', (req, res) => {
+    const m = ownMatch(req, res);
+    if (!m) return;
+    q("UPDATE messages SET seen = 1 WHERE match_id = ? AND sender != 'user'").run(m.id);
+    res.json({ ok: true });
+  });
+
+  function insertMessage(matchId, sender, kind, text, meta = {}) {
+    const r = q('INSERT INTO messages (match_id, sender, kind, text, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      matchId, sender, kind, text, JSON.stringify(meta), now());
+    return q('SELECT * FROM messages WHERE id = ?').get(Number(r.lastInsertRowid));
+  }
+
+  /** Applies a relationship change; returns system messages (level up / ended) to show. */
+  function applyDelta(matchId, delta) {
+    const m = q('SELECT * FROM matches WHERE id = ?').get(matchId);
+    const before = levelFor(m.score);
+    const score = Math.max(0, Math.min(100, m.score + delta));
+    const after = levelFor(score);
+    const first = byId[m.character_id].name.split(' ')[0];
+    const notes = [];
+    let ended = m.ended;
+    if (after.level > before.level) {
+      const state = JSON.parse(m.state);
+      state.rewarded ||= 0;
+      if (after.level > state.rewarded) {
+        state.rewarded = after.level;
+        q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), matchId);
+        q('UPDATE users SET gems = gems + ? WHERE id = ?').run(RULES.levelUpGems, m.user_id);
+        notes.push(`You and ${first} are now ${after.name}. +${RULES.levelUpGems} gems.`);
+      } else notes.push(`You and ${first} are ${after.name} again.`);
+    } else if (after.level < before.level) {
+      notes.push(`Things cooled off. You and ${first} are back to ${after.name}.`);
+    }
+    if (score === 0 && !ended) {
+      ended = 1;
+      notes.push(`${first} has stopped replying. You can reach out again for ${RULES.rekindleCost} gems.`);
+    }
+    q('UPDATE matches SET score = ?, ended = ? WHERE id = ?').run(score, ended, matchId);
+    return notes;
+  }
+
+  const typing = new Set();
+  // Matches with a reply still being delivered; no new message is accepted until it finishes.
+  const replying = new Set();
+  const timers = new Set();
+  const later = (fn, ms) => {
+    const t = setTimeout(() => { timers.delete(t); fn(); }, ms * pace);
+    timers.add(t);
+  };
+
+  /** Sends the character's messages one at a time with a typing indicator before each. */
+  function deliver(matchId, messages, delta, leadMs = 700) {
+    const match = q('SELECT * FROM matches WHERE id = ?').get(matchId);
+    if (!match) return replying.delete(matchId);
+    const userId = match.user_id;
+    const exists = () => q('SELECT 1 FROM matches WHERE id = ?').get(matchId);
+    const stop = () => { typing.delete(matchId); replying.delete(matchId); };
+    replying.add(matchId);
+    let i = 0;
+    const step = () => {
+      if (!exists()) return stop();
+      const msg = messages[i];
+      const eta = typingEta(msg.text);
+      typing.add(matchId);
+      emit(userId, 'typing', { matchId, etaMs: eta * pace });
+      later(() => {
+        typing.delete(matchId);
+        if (!exists()) return stop();
+        const row = insertMessage(matchId, 'character', msg.kind, msg.text, msg.meta || {});
+        const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
+        const systems = notes.map((n) => insertMessage(matchId, 'system', 'system', n));
+        const fresh = q('SELECT * FROM matches WHERE id = ?').get(matchId);
+        emit(userId, 'new_message', {
+          matchId, messages: [row, ...systems].map(msgView), match: matchView(fresh), delta: i === 0 ? delta : 0,
+        });
+        if (notes.length) pushWallet(userId);
+        i += 1;
+        if (i < messages.length && !fresh.ended) return later(step, 600);
+        if (messages.slice(i).some((x) => x.kind === 'postcard')) {
+          // The chat ended before the postcard went out, so it can be sent again later.
+          const state = JSON.parse(fresh.state);
+          state.postcardSent = false;
+          q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), matchId);
+        }
+        stop();
+      }, eta);
+    };
+    later(() => {
+      if (!exists()) return stop();
+      q("UPDATE messages SET seen = 1 WHERE match_id = ? AND sender = 'user'").run(matchId);
+      emit(userId, 'read', { matchId });
+      step();
+    }, leadMs);
+  }
+
+  app.post('/api/chat/:id/send', async (req, res) => {
+    const m = ownMatch(req, res);
+    if (!m) return;
+    if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
+    if (replying.has(m.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
+    const c = byId[m.character_id];
+    const state = JSON.parse(m.state);
+    const choiceId = Number.isInteger(req.body.choiceId) ? req.body.choiceId : null;
+    let text = String(req.body.text || '').trim().slice(0, 500);
+    if (choiceId != null) {
+      const ch = state.pending && c.prompts[state.pending.prompt]?.choices[choiceId];
+      if (!ch) return res.status(400).json({ error: 'That choice is no longer available.' });
+      text = ch.text;
+    }
+    if (!text) return res.status(400).json({ error: 'Write something first.' });
+    if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
+
+    q('UPDATE users SET energy = energy - 1, energy_at = ? WHERE id = ?').run(
+      req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
+    // Answering retires the choices on the prompt it answers.
+    const lastPrompt = q("SELECT * FROM messages WHERE match_id = ? AND sender = 'character' ORDER BY id DESC LIMIT 1").get(m.id);
+    if (lastPrompt) {
+      const meta = JSON.parse(lastPrompt.meta);
+      if (meta.choices) {
+        delete meta.choices;
+        q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), lastPrompt.id);
+      }
+    }
+    replying.add(m.id);
+    const mine = insertMessage(m.id, 'user', 'text', text);
+    const plan = planReply(c.id, state, { text, choiceId });
+    q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+    res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
+
+    if (choiceId == null && process.env.OPENAI_API_KEY && detectIntent(text) !== 'rude') {
+      const history = q('SELECT sender, text FROM messages WHERE match_id = ? AND kind = ? ORDER BY id DESC LIMIT 12')
+        .all(m.id, 'text').reverse();
+      const written = await llmReply(c.id, history, levelFor(m.score).name);
+      if (written) plan.messages[0] = { kind: 'text', text: written };
+    }
+    deliver(m.id, plan.messages, plan.delta);
+  });
+
+  app.post('/api/chat/:id/rekindle', (req, res) => {
+    const m = ownMatch(req, res);
+    if (!m) return;
+    if (!m.ended) return res.status(409).json({ error: 'This chat is still going.' });
+    if (!spendGems(req.user, RULES.rekindleCost)) return res.status(402).json({ error: 'Not enough gems.' });
+    q('UPDATE matches SET ended = 0, score = 10 WHERE id = ?').run(m.id);
+    const first = byId[m.character_id].name.split(' ')[0];
+    const note = insertMessage(m.id, 'system', 'system', `You reached out again. ${first} is willing to start over.`);
+    const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
+    res.json({ match: matchView(fresh), message: msgView(note), wallet: wallet(getUser(req.user.id)) });
+    deliver(m.id, [{ kind: 'text', text: 'Okay. Clean slate. Hi again.' }], 0);
+  });
+
+  app.post('/api/messages/:id/unlock', (req, res) => {
+    const row = q(`SELECT messages.* FROM messages JOIN matches ON matches.id = messages.match_id
+                   WHERE messages.id = ? AND matches.user_id = ?`).get(Number(req.params.id), req.user.id);
+    if (!row) return res.status(404).json({ error: 'No such message.' });
+    const meta = JSON.parse(row.meta);
+    if (!meta.locked) return res.json({ message: msgView(row), wallet: wallet(req.user) });
+    if (!spendGems(req.user, RULES.unlockCost)) return res.status(402).json({ error: 'Not enough gems.' });
+    meta.locked = false;
+    q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), row.id);
+    res.json({ message: msgView({ ...row, meta: JSON.stringify(meta) }), wallet: wallet(getUser(req.user.id)) });
+  });
+
+  // --- dates -----------------------------------------------------------
+  function dateScene(c, d) {
+    const scenes = c.date.scenes;
+    return {
+      title: c.date.title,
+      sceneIndex: d.scene,
+      sceneCount: scenes.length,
+      progressPct: Math.round((d.scene / scenes.length) * 100),
+      outcome: d.outcome || null,
+      finished: d.scene >= scenes.length,
+      scene: d.scene < scenes.length
+        ? { text: scenes[d.scene].text, choices: scenes[d.scene].choices.map((ch, i) => ({ id: i, text: ch.text })) }
+        : null,
+    };
+  }
+
+  app.post('/api/date/:id/start', (req, res) => {
+    const m = ownMatch(req, res);
+    if (!m) return;
+    const c = byId[m.character_id];
+    const state = JSON.parse(m.state);
+    if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
+    if (levelFor(m.score).level < RULES.dateMinLevel)
+      return res.status(403).json({ error: `Dates unlock at ${LEVELS[RULES.dateMinLevel].name}.` });
+    if (!state.date) {
+      if (req.user.energy < RULES.dateEnergy) return res.status(402).json({ error: 'Not enough energy.' });
+      q('UPDATE users SET energy = energy - ?, energy_at = ? WHERE id = ?').run(
+        RULES.dateEnergy, req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
+      state.date = { scene: 0, gained: 0 };
+      q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+    }
+    res.json({ date: dateScene(c, state.date), wallet: wallet(getUser(req.user.id)) });
+  });
+
+  app.post('/api/date/:id/choose', (req, res) => {
+    const m = ownMatch(req, res);
+    if (!m) return;
+    const c = byId[m.character_id];
+    const state = JSON.parse(m.state);
+    const d = state.date;
+    const ch = d && c.date.scenes[d.scene]?.choices[req.body.choiceId];
+    if (!ch) return res.status(400).json({ error: 'That choice is not available.' });
+    d.scene += 1;
+    d.outcome = ch.reply;
+    d.gained += ch.delta;
+    const replay = (state.datesDone || 0) > 0;
+    const view = dateScene(c, d);
+    let systems = [];
+    if (view.finished) {
+      state.date = null;
+      state.datesDone = (state.datesDone || 0) + 1;
+    }
+    q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+    if (view.finished) {
+      // Replays are for the story; only the first run moves the relationship.
+      const gain = replay ? 0 : d.gained + RULES.dateBonus;
+      const first = c.name.split(' ')[0];
+      const notes = [`You went on a date with ${first}: ${c.date.title}.`, ...(gain ? applyDelta(m.id, gain) : [])];
+      systems = notes.map((n) => insertMessage(m.id, 'system', 'system', n));
+      view.gained = gain;
+    }
+    const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
+    res.json({ date: view, match: matchView(fresh), messages: systems.map(msgView), wallet: wallet(getUser(req.user.id)) });
+  });
+
+  // --- events ----------------------------------------------------------
+  app.get('/api/events', (req, res) => {
+    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    res.write('retry: 2000\n\n');
+    const set = streams.get(req.user.id) || new Set();
+    streams.set(req.user.id, set);
+    set.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.on('close', () => { clearInterval(ping); set.delete(res); });
+  });
+
+  if (staticDir && fs.existsSync(staticDir)) {
+    app.use(express.static(staticDir, { index: false, maxAge: '1h' }));
+    app.get('*', (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(staticDir, 'index.html')));
+  }
+
+  app.close = () => { for (const t of timers) clearTimeout(t); for (const s of streams.values()) for (const r of s) r.end(); };
+  return app;
+}
