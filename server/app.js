@@ -26,6 +26,9 @@ export const RULES = {
   maxImageBytes: 2 * 1024 * 1024,
   // A character sends at most one generated picture per this many of their messages, unless asked for one.
   pictureGap: 6,
+  // Generated pictures per rolling day: for one browser, and for everyone together (PICTURES_PER_DAY overrides the total).
+  userPicturesPerDay: 10,
+  picturesPerDay: 200,
 };
 
 const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
@@ -246,6 +249,17 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     return id;
   }
 
+  // Generated pictures are paid for by whoever runs the app, so they are capped whatever a player asks for.
+  const pictureCap = Number(process.env.PICTURES_PER_DAY) || RULES.picturesPerDay;
+  function takePicture(userId) {
+    const since = now() - 86400000;
+    q('DELETE FROM picture_log WHERE at < ?').run(since);
+    if (q('SELECT COUNT(*) AS n FROM picture_log').get().n >= pictureCap) return false;
+    if (q('SELECT COUNT(*) AS n FROM picture_log WHERE user_id = ?').get(userId).n >= RULES.userPicturesPerDay) return false;
+    q('INSERT INTO picture_log (user_id, at) VALUES (?, ?)').run(userId, now());
+    return true;
+  }
+
   app.get('/api/media/:id', (req, res) => {
     const row = q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(req.params.id), req.user.id);
     if (!row) return res.status(404).json({ error: 'No such picture.' });
@@ -415,10 +429,10 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
         // Only the picture just sent is shown to the model again.
         image: r.id === mine.id && image ? image.url : null,
       }));
-      const written = await ai.reply(c.id, history, {
-        levelName: levelFor(m.score).name, userName: req.user.name,
-        mayPhoto: ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap,
-      });
+      const mayPhoto = (ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap) && takePicture(req.user.id);
+      const written = await ai.reply(c.id, history, { levelName: levelFor(m.score).name, userName: req.user.name, mayPhoto });
+      // A picture that was allowed but not sent does not count against the cap.
+      if (mayPhoto && !written?.photo) q('DELETE FROM picture_log WHERE rowid = (SELECT MAX(rowid) FROM picture_log WHERE user_id = ?)').run(req.user.id);
       if (written) {
         plan.messages[0] = { kind: 'text', text: written.text };
         if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: () => ai.picture(c.id, written.photo) });

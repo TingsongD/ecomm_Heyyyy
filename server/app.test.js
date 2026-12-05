@@ -243,5 +243,13 @@ test('with a model the reply is written from the picture and can carry a generat
   await settle();
   assert.equal(seen[1].opts.mayPhoto, false);
   assert.equal(seen[1].history.at(-1).image, null);
+  // Asking skips the gap, but not the daily cap.
+  for (let i = 0; i < RULES.userPicturesPerDay + 1; i += 1) {
+    c.db.prepare('UPDATE users SET energy = 20').run();
+    await c.call('POST', `/api/chat/${match.id}/send`, { text: 'send a photo' });
+    await settle();
+  }
+  assert.equal(seen.filter((s) => s.opts.mayPhoto).length, RULES.userPicturesPerDay);
+  assert.equal(seen.at(-1).opts.mayPhoto, false);
   c.close();
 });
