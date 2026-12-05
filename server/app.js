@@ -4,7 +4,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { MORE } from './more.js';
 import { CHARACTERS, INTERESTS, LEVELS, byId, levelFor, publicCharacter } from './characters.js';
-import { planReply, typingEta, llmReply, detectIntent } from './engine.js';
+import { planReply, typingEta, detectIntent } from './engine.js';
+import { envAi } from './ai.js';
 
 export const RULES = {
   maxEnergy: 20,
@@ -22,10 +23,18 @@ export const RULES = {
   secondDateGems: 12,
   keepsakeLevel: 4,
   keepsakeCost: 15,
+  maxImageBytes: 2 * 1024 * 1024,
+  // A character sends at most one generated picture per this many of their messages, unless asked for one.
+  pictureGap: 6,
 };
 
-export function createApp(db, { pace = 1, staticDir } = {}) {
+const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+const ASKS_PICTURE = /\b(photo|picture|pic|selfie|image|snapshot|show me|draw)\b/i;
+
+export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
   const app = express();
+  // Only sending a message carries a picture, so only that route takes a large body.
+  app.use('/api/chat/:id/send', express.json({ limit: '3mb' }));
   app.use(express.json({ limit: '20kb' }));
 
   const streams = new Map(); // userId -> Set<res>
@@ -103,6 +112,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
   app.post('/api/reset', (req, res) => {
     const ids = q('SELECT id FROM matches WHERE user_id = ?').all(req.user.id).map((m) => m.id);
     for (const id of ids) q('DELETE FROM messages WHERE match_id = ?').run(id);
+    q('DELETE FROM media WHERE user_id = ?').run(req.user.id);
     q('DELETE FROM matches WHERE user_id = ?').run(req.user.id);
     q('DELETE FROM swipes WHERE user_id = ?').run(req.user.id);
     // The name, interests and wallet stay, so starting over cannot be used to farm gems.
@@ -230,6 +240,19 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     res.json({ ok: true });
   });
 
+  function saveMedia(userId, mime, data) {
+    const id = crypto.randomBytes(16).toString('hex');
+    q('INSERT INTO media (id, user_id, mime, data, created_at) VALUES (?, ?, ?, ?, ?)').run(id, userId, mime, data, now());
+    return id;
+  }
+
+  app.get('/api/media/:id', (req, res) => {
+    const row = q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(req.params.id), req.user.id);
+    if (!row) return res.status(404).json({ error: 'No such picture.' });
+    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' })
+      .send(Buffer.from(row.data));
+  });
+
   function insertMessage(matchId, sender, kind, text, meta = {}) {
     const r = q('INSERT INTO messages (match_id, sender, kind, text, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
       matchId, sender, kind, text, JSON.stringify(meta), now());
@@ -286,13 +309,19 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const step = () => {
       if (!exists()) return stop();
       const msg = messages[i];
-      const eta = typingEta(msg.text);
+      const eta = msg.make ? 20000 : typingEta(msg.text);
       typing.add(matchId);
       emit(userId, 'typing', { matchId, etaMs: eta * pace });
-      later(() => {
+      // A generated picture takes as long as the model does; if it fails, the message is skipped.
+      const ready = msg.make ? msg.make().catch(() => null) : null;
+      const land = (made) => {
         typing.delete(matchId);
         if (!exists()) return stop();
-        const row = insertMessage(matchId, 'character', msg.kind, msg.text, msg.meta || {});
+        if (msg.make && !made) {
+          i += 1;
+          return i < messages.length ? later(step, 300) : stop();
+        }
+        const row = insertMessage(matchId, 'character', msg.kind, msg.text, made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
         const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
         const systems = notes.map((n) => insertMessage(matchId, 'system', 'system', n));
         const fresh = q('SELECT * FROM matches WHERE id = ?').get(matchId);
@@ -309,7 +338,8 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
           q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), matchId);
         }
         stop();
-      }, eta);
+      };
+      if (ready) ready.then(land); else later(land, eta);
     };
     later(() => {
       if (!exists()) return stop();
@@ -333,7 +363,15 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
       if (!ch) return res.status(400).json({ error: 'That choice is no longer available.' });
       text = ch.text;
     }
-    if (!text) return res.status(400).json({ error: 'Write something first.' });
+    let image = null;
+    if (req.body.image != null && choiceId == null) {
+      const found = IMAGE_URL.exec(String(req.body.image));
+      const data = found && Buffer.from(found[2], 'base64');
+      if (!data || !data.length) return res.status(400).json({ error: 'That picture could not be read.' });
+      if (data.length > RULES.maxImageBytes) return res.status(413).json({ error: 'That picture is too large.' });
+      image = { mime: found[1], data, url: req.body.image };
+    }
+    if (!text && !image) return res.status(400).json({ error: 'Write something first.' });
     if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
 
     q('UPDATE users SET energy = energy - 1, energy_at = ? WHERE id = ?').run(
@@ -348,8 +386,12 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
       }
     }
     replying.add(m.id);
-    const mine = insertMessage(m.id, 'user', 'text', text);
-    const plan = planReply(c.id, state, { text, choiceId, name: req.user.name, level: levelFor(m.score).level });
+    const mine = image
+      ? insertMessage(m.id, 'user', 'image', text, { media: saveMedia(req.user.id, image.mime, image.data) })
+      : insertMessage(m.id, 'user', 'text', text);
+    const plan = planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: levelFor(m.score).level });
+    // Without a model nobody can see the picture, so the character asks about it instead of guessing.
+    if (image && !ai) plan.messages = [{ kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' }];
     if (levelFor(m.score).level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
       state.keepsakeSent = true;
       const k = MORE[c.id].keepsake;
@@ -359,11 +401,23 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 
-    if (choiceId == null && process.env.OPENAI_API_KEY && detectIntent(text) !== 'rude') {
-      const history = q('SELECT sender, text FROM messages WHERE match_id = ? AND kind = ? ORDER BY id DESC LIMIT 12')
-        .all(m.id, 'text').reverse();
-      const written = await llmReply(c.id, history, levelFor(m.score).name);
-      if (written) plan.messages[0] = { kind: 'text', text: written };
+    if (choiceId == null && ai && (image || detectIntent(text) !== 'rude')) {
+      const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
+      const sinceLast = rows.length - 1 - rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
+      const history = rows.map((r) => ({
+        sender: r.sender,
+        text: r.sender !== 'user' && r.kind === 'image' ? `[You sent a picture] ${r.text}` : r.text,
+        // Only the picture just sent is shown to the model again.
+        image: r.id === mine.id && image ? image.url : null,
+      }));
+      const written = await ai.reply(c.id, history, {
+        levelName: levelFor(m.score).name, userName: req.user.name,
+        mayPhoto: ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap,
+      });
+      if (written) {
+        plan.messages[0] = { kind: 'text', text: written.text };
+        if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: () => ai.picture(c.id, written.photo) });
+      }
     }
     deliver(m.id, plan.messages, plan.delta);
   });

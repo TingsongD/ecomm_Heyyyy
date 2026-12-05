@@ -5,9 +5,9 @@ import { createApp, RULES } from './app.js';
 import { planReply, detectIntent } from './engine.js';
 import { CHARACTERS, levelFor } from './characters.js';
 
-async function client(pace = 0) {
+async function client(pace = 0, ai = null) {
   const db = openDb(':memory:');
-  const app = createApp(db, { pace });
+  const app = createApp(db, { pace, ai });
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
@@ -19,7 +19,7 @@ async function client(pace = 0) {
     if (set) cookie = set.split(';')[0];
     return { status: res.status, body: await res.json() };
   };
-  return { call, db, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
+  return { call, db, base, cookie: () => cookie, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
 }
 const settle = () => new Promise((r) => setTimeout(r, 60));
 
@@ -194,4 +194,54 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     assert.equal(opened.body.wallet.gems, before - RULES.keepsakeCost);
     assert.ok(opened.body.message.text.length > 10);
   } finally { t.close(); }
+});
+
+const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+test('a picture can be sent without a model and is only served to its owner', async () => {
+  const c = await client();
+  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  const { body: { match } } = await c.call('POST', '/api/swipe', { characterId: 'juno', like: true });
+  await settle();
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { image: 'data:text/html;base64,PGI+' })).status, 400);
+  const sent = await c.call('POST', `/api/chat/${match.id}/send`, { image: PIXEL });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.message.kind, 'image');
+  await settle();
+  const { body: { messages } } = await c.call('GET', `/api/chat/${match.id}/messages`);
+  assert.match(messages.at(-1).text, /picture/);
+  const url = `/api/media/${sent.body.message.meta.media}`;
+  const own = await fetch(c.base + url, { headers: { cookie: c.cookie() } });
+  assert.equal(own.status, 200);
+  assert.equal(own.headers.get('content-type'), 'image/png');
+  // A different browser has no such picture.
+  assert.equal((await fetch(c.base + url)).status, 404);
+  c.close();
+});
+
+test('with a model the reply is written from the picture and can carry a generated one', async () => {
+  const seen = [];
+  const ai = {
+    reply: async (id, history, opts) => { seen.push({ history, opts }); return { text: 'That is a very small dog.', photo: opts.mayPhoto ? 'the booth at night' : null }; },
+    picture: async () => ({ mime: 'image/png', data: Buffer.from('fake') }),
+  };
+  const c = await client(0, ai);
+  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  const { body: { match } } = await c.call('POST', '/api/swipe', { characterId: 'juno', like: true });
+  await settle();
+  await c.call('POST', `/api/chat/${match.id}/send`, { text: 'my dog, send me a photo back', image: PIXEL });
+  await settle();
+  assert.equal(seen[0].history.at(-1).image, PIXEL);
+  assert.equal(seen[0].opts.mayPhoto, true);
+  const { body: { messages } } = await c.call('GET', `/api/chat/${match.id}/messages`);
+  const mine = messages.filter((x) => x.sender === 'character');
+  assert.ok(mine.some((x) => x.text === 'That is a very small dog.'));
+  const pic = mine.find((x) => x.kind === 'image');
+  assert.ok(pic?.meta.media);
+  // Right after a picture, another is not offered unless asked for.
+  await c.call('POST', `/api/chat/${match.id}/send`, { text: 'nice' });
+  await settle();
+  assert.equal(seen[1].opts.mayPhoto, false);
+  assert.equal(seen[1].history.at(-1).image, null);
+  c.close();
 });

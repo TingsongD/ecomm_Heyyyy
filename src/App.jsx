@@ -217,7 +217,7 @@ export default function App() {
                 <b>{m.character.name.split(' ')[0]}</b>
                 <small>
                   {typing[m.id] ? 'typing…' : m.ended ? 'Gone quiet' : m.last
-                    ? `${m.last.sender === 'user' ? 'You: ' : ''}${m.last.kind === 'postcard' ? 'Sent a photo' : m.last.text}`
+                    ? `${m.last.sender === 'user' ? 'You: ' : ''}${m.last.kind === 'postcard' ? 'Sent a photo' : m.last.kind === 'image' ? m.last.text || 'Sent a picture' : m.last.text}`
                     : 'New match'}
                 </small>
               </span>

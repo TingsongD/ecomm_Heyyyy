@@ -17,6 +17,31 @@ function Postcard({ msg, cost, onUnlock }) {
   );
 }
 
+// Shrinks a chosen picture in the browser so it uploads fast and stays under the server's limit.
+async function shrink(file, max = 1280) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.82);
+}
+
+function Picture({ msg }) {
+  return (
+    <figure className="picture">
+      <a href={`/api/media/${msg.meta.media}`} target="_blank" rel="noreferrer">
+        <img src={`/api/media/${msg.meta.media}`} alt={msg.sender === 'user' ? 'Picture you sent' : 'Picture they sent'} loading="lazy" />
+      </a>
+      {msg.text && <figcaption>{msg.text}</figcaption>}
+    </figure>
+  );
+}
+
 function NoEnergy({ wallet, rules, onWallet, notify }) {
   const [, tick] = useState(0);
   useEffect(() => {
@@ -87,6 +112,12 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const queueKey = `wl-queued-${match.id}`;
   const [queued, setQueued] = useState(() => sessionStorage.getItem(queueKey));
   const boxRef = useRef(null);
+  const fileRef = useRef(null);
+  const [image, setImage] = useState(null);
+  const attach = (file) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    shrink(file).then(setImage).catch(() => notify('That picture could not be read.'));
+  };
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
@@ -136,6 +167,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
       if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
       return;
     }
+    if (typing && payload.image) return notify(`Wait for ${first} to finish, then send the picture.`);
     if (typing) {
       // Held until the reply lands, then sent.
       if (payload.text && queued == null) { setQueued(payload.text); setText(''); }
@@ -143,11 +175,12 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     }
     setBusy(true);
     try {
-      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId });
+      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId, image: payload.image });
       setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
       onWallet(d.wallet);
       if (payload.queued) setQueued(null);
-      else if (payload.text === text) setText('');
+      else if (payload.image || payload.text === text) setText('');
+      if (payload.image) setImage(null);
     } catch (e) {
       const waiting = e.message.startsWith('Wait for the reply');
       if (payload.queued && (waiting || text)) {
@@ -162,6 +195,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     }
     setBusy(false);
     boxRef.current?.focus();
+  };
+
+  const submit = () => {
+    if (queued != null || (!text.trim() && !image)) return;
+    send(image ? { text: text.trim(), image } : { text });
   };
 
   useEffect(() => {
@@ -242,7 +280,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
               <div key={m.id} id={`msg-${m.id}`} className={`msg ${m.sender}`}>
                 {m.kind === 'postcard'
                   ? <Postcard msg={m} cost={rules.unlockCost} onUnlock={() => unlock(m.id)} />
-                  : <p className="bubble">{m.text}</p>}
+                  : m.kind === 'image' ? <Picture msg={m} />
+                    : <p className="bubble">{m.text}</p>}
                 {m === lastMine && <small className="receipt">{m.seen ? 'Read' : 'Sent'}</small>}
               </div>
             )
@@ -258,7 +297,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             <button className="btn primary" onClick={rekindle}>Reach out again · {rules.rekindleCost} gems</button>
           </div>
         ) : (
-          <form className="composer" onSubmit={(e) => { e.preventDefault(); if (text.trim() && queued == null) send({ text }); }}>
+          <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
             {choices && (
               <div className="choices">
                 {choices.map((ch) => (
@@ -269,21 +308,33 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
               </div>
             )}
             {noEnergy && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
+            {image && (
+              <div className="attached">
+                <img src={image} alt="Picture to send" />
+                <button type="button" className="btn small" onClick={() => { setImage(null); boxRef.current?.focus(); }}>Remove picture</button>
+              </div>
+            )}
             <div className="composer-row">
+              <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; boxRef.current?.focus(); }} />
+              <button type="button" className="btn attach" disabled={noEnergy} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
               <textarea
                 ref={boxRef}
                 rows={1}
                 value={text}
                 maxLength={500}
-                placeholder={noEnergy ? 'Out of energy' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
+                placeholder={noEnergy ? 'Out of energy' : image ? 'Add a message' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
                 disabled={noEnergy}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim() && queued == null) send({ text }); }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+                }}
+                onPaste={(e) => {
+                  const file = [...e.clipboardData.files].find((f) => f.type.startsWith('image/'));
+                  if (file) { e.preventDefault(); attach(file); }
                 }}
                 autoFocus
               />
-              <button className="btn primary send" disabled={!text.trim() || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
+              <button className="btn primary send" disabled={(!text.trim() && !image) || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
             </div>
           </form>
         )}
