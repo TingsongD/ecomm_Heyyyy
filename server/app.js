@@ -182,6 +182,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
       score: m.score,
       level: levelFor(m.score),
       ended: !!m.ended,
+      replying: replying.has(m.id),
       unread,
       last: last ? msgView(last) : null,
       date: {
@@ -338,7 +339,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     }
     replying.add(m.id);
     const mine = insertMessage(m.id, 'user', 'text', text);
-    const plan = planReply(c.id, state, { text, choiceId });
+    const plan = planReply(c.id, state, { text, choiceId, name: req.user.name, level: levelFor(m.score).level });
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 

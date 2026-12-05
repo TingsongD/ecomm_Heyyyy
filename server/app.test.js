@@ -38,7 +38,7 @@ test('intent detection and scripted replies', () => {
   assert.equal(detectIntent('hey there'), 'greeting');
   assert.equal(detectIntent('you are so funny'), 'compliment');
   const state = {};
-  assert.equal(planReply('juno', state, { text: 'shut up' }).delta, -5);
+  assert.equal(planReply('juno', state, { text: 'shut up' }).delta, -4);
   assert.equal(planReply('juno', state, { text: 'I love that album' }).delta, 3);
   const third = planReply('juno', state, { text: 'tell me something else about tonight' });
   assert.ok(third.messages.at(-1).meta.choices, 'third message brings a choice prompt');
@@ -94,7 +94,7 @@ test('rudeness ends a chat and gems rekindle it', async () => {
     await call('GET', '/api/me');
     const match = (await call('POST', '/api/swipe', { characterId: 'dax', like: true })).body.match;
     await settle();
-    for (let i = 0; i < 2; i++) { await call('POST', `/api/chat/${match.id}/send`, { text: 'you are boring' }); await settle(); }
+    for (let i = 0; i < 3; i++) { await call('POST', `/api/chat/${match.id}/send`, { text: 'you are boring' }); await settle(); }
     assert.equal((await call('GET', '/api/matches')).body.matches[0].ended, true);
     assert.equal((await call('POST', `/api/chat/${match.id}/send`, { text: 'hi' })).status, 409);
     assert.equal((await call('POST', `/api/chat/${match.id}/rekindle`)).body.match.ended, false);
@@ -125,4 +125,26 @@ test('starting over while a reply is pending does not crash, and "boring day" is
     assert.equal((await t.call('POST', '/api/swipe/undo', { characterId: again.deck[0].id })).status, 200);
     assert.equal((await t.call('GET', '/api/deck')).body.deck.length, CHARACTERS.length);
   } finally { t.close(); }
+});
+
+test('replies answer the question, match whole words and do not repeat', () => {
+  for (const t of ['my job is boring lately', 'the weather here is ugly today', 'sorry, this dumb phone keeps autocorrecting me', 'ugh, stupid autocorrect, sorry']) {
+    assert.notEqual(detectIntent(t), 'rude', t);
+  }
+  assert.equal(detectIntent('you’re so dumb'), 'rude');
+  assert.notEqual(detectIntent('do you ever get lonely in the studio?'), 'sad');
+  assert.notEqual(detectIntent('see you around the bog then'), 'bye');
+  assert.equal(detectIntent('😂'), 'laugh');
+  const say = (id, text, state = {}) => planReply(id, state, { text, name: 'Sam' }).messages[0].text;
+  assert.match(say('juno', 'what’s my name?'), /Sam/);
+  assert.doesNotMatch(say('juno', 'my team lost the football match today'), /cup three/);
+  assert.doesNotMatch(say('wren', 'I already told you about the fox'), /book/i);
+  const state = {};
+  const seen = [];
+  for (let i = 0; i < 18; i++) seen.push(say('dax', `I went for a walk and thought about thing number ${i}`, state));
+  assert.equal(new Set(seen).size, seen.length);
+  // Higher levels open more lines, and a line never comes back to back once they run out.
+  for (let i = 0; i < 60; i++) seen.push(planReply('dax', state, { text: `still walking ${i}`, level: 4 }).messages[0].text);
+  assert.ok(new Set(seen).size >= 34);
+  seen.forEach((l, i) => assert.notEqual(l, seen[i - 1]));
 });

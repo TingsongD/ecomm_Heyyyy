@@ -112,6 +112,8 @@ export default function App() {
       return api('/matches');
     }).then((d) => {
       setMatches(d.matches);
+      // A reply that was on its way before a reload still shows as typing.
+      setTyping(Object.fromEntries(d.matches.filter((m) => m.replying).map((m) => [m.id, true])));
       if (d.matches.length) setView({ name: 'chat', id: d.matches[0].id });
     });
   }, []);

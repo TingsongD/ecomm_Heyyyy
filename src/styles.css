@@ -167,7 +167,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .composer.ended { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .composer.ended p { margin: 0; }
 .composer-row { display: flex; gap: 10px; align-items: flex-end; }
-.composer textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 22px; padding: 11px 16px; background: var(--bg); min-height: 44px; max-height: 120px; }
+.composer textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 22px; padding: 11px 16px; background: var(--bg); min-height: 44px; max-height: 160px; }
 .send { width: 44px; height: 44px; padding: 0; flex: none; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .btn.choice { border-radius: 14px; text-align: left; justify-content: flex-start; font-weight: 500; border-color: var(--accent); background: var(--accent-soft); }
@@ -221,3 +221,6 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   .level-pill { display: none; }
   .onboard-card { padding: 24px; }
 }
+
+.bubble.queued { opacity: 0.55; }
+.composer textarea { overflow-y: auto; }

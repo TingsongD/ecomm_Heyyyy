@@ -1,6 +1,7 @@
 // Scripted reply engine. Each character has its own lines; shared pools cover common intents.
 // If OPENAI_API_KEY is set, free-text replies are written by a model instead (see llmReply).
 import { byId } from './characters.js';
+import { EXTRA, LEVELED } from './lines.js';
 
 const SHARED = {
   greeting: ['Hey, you.', 'There you are.', 'Hi! Good timing.'],
@@ -16,32 +17,56 @@ const SHARED = {
   laugh: ['Good, I was hoping that would land.', 'I made you laugh. Counting that as a win for today.'],
   bye: ['Go, go. Write to me later?', 'Okay. Talk soon. I mean that.'],
   thanks: ['Any time.', 'You do not have to thank me. But I like that you did.'],
+  sorry: [
+    'Thank you for saying that. Forgotten, properly.',
+    'It\u2019s fine. Really. Tell me something good instead.',
+    'Apology accepted. I\u2019m not one to keep score.',
+  ],
   rude: [
     'Okay. That was unkind. I am going to let it sit there for a second.',
     'I do not love being talked to like that.',
   ],
-  short: ['That is all I get? Give me a little more.', 'Mm. And?'],
+  short: [
+    'That is all I get? Give me a little more.', 'Mm. And?', 'Go on, I can tell there\u2019s more.',
+    'One word? I\u2019ll take it, but I\u2019m curious.', 'Okay. Now the long version.', 'I\u2019m listening. Take your time.',
+  ],
+  memory: [
+    'You\u2019re testing me. I remember how it felt to read more than the exact words, which is a terrible excuse. Tell me again?',
+    'Say it once more and I\u2019ll hold on to it properly this time.',
+  ],
   askBack: ['What about you?', 'Your turn.', 'And you?'],
 };
 
 const PATTERNS = [
-  ['rude', /\b(shut up|stupid|idiot|hate you|you(['’]re| are) (so |really |very )?boring|ugly|dumb|go away|loser)\b/i],
-  ['bye', /\b(bye|goodnight|good night|gtg|see you|talk later|gotta go)\b/i],
+  // Harsh words only count when they are aimed at the character.
+  ['rude', /\b(shut up|go away|(i )?hate you|you(['’]re| are| look| sound)? (such )?(an? )?(so |really |very |pretty |kind of )?(boring|stupid|ugly|dumb|annoying|an idiot|a loser|idiot|loser)|you (idiot|loser))\b/i],
+  ['sorry', /\b(sorry|apologi[sz]e|my bad|didn['’]?t mean (it|that))\b/i],
+  ['bye', /^\W*(ok(ay)?,? )?(bye|goodnight|good night|gtg|talk later|gotta go|i (have to|should|need to) go)\b|\bsee you( later| soon| tomorrow| then)?\W*$/i],
   ['thanks', /\b(thanks|thank you|thx)\b/i],
-  ['sad', /\b(sad|lonely|awful|terrible|bad day|rough day|exhausted|depress|anxious|cried|crying|miserable)\b/i],
+  ['sad', /\b(?<!you (ever )?(get |feel |been )?)(sad|lonely|awful|terrible|bad day|rough day|exhausted|depress|anxious|cried|crying|miserable)\b/i],
   ['compliment', /\b(you('re| are) (so |really |very )?(cute|funny|sweet|great|amazing|lovely|cool|smart|kind|beautiful|handsome|interesting)|i like you|love talking|miss(ed)? you)\b/i],
-  ['laugh', /\b(haha+|lol|lmao|hehe|😂|🤣)\b/i],
-  ['about', /\b(what do you do|about (yourself|you)|who are you|your (job|work)|what('s| is) your (story|deal))\b/i],
-  ['howareyou', /\b(how are you|how('s| is) it going|how('s| was) your (day|night)|what('s| are) you (up to|doing))\b/i],
+  ['name', /\b(what(['’]s| is) my name|do you (know|remember) my name|who am i)\b/i],
+  ['memory', /\b(what did i (tell|say)|do you remember (what|when|that))\b/i],
+  ['laugh', /\b(haha+|lol|lmao|hehe)\b|😂|🤣|😆|😄/i],
+  ['about', /\b(what do you do|about (yourself|you)|who are you|your (job|work)|what(['’]s| is) your (story|deal))\b/i],
+  ['howareyou', /\b(how are you|how(['’]s| is) it going|how(['’]s| was) your (day|night)|what(['’]s| are) you (up to|doing))\b/i],
   ['greeting', /^\s*(hi|hey+|hello|yo|hiya|good (morning|evening|afternoon))\b/i],
 ];
 
+/** True when `key` starts a word in `text` ("tea" matches "teas", not "team" or "steam"). */
+function hasWord(text, key) {
+  const k = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9])${k}(s|es|ed|ing|er|ers)?($|[^a-z0-9])`).test(text);
+}
+
 function pick(pool, used) {
   const fresh = pool.filter((l) => !used.includes(l));
-  const from = fresh.length ? fresh : pool;
-  const line = from[Math.floor(Math.random() * from.length)];
+  // Once every line has been said, reuse the one said longest ago.
+  const line = fresh.length
+    ? fresh[Math.floor(Math.random() * fresh.length)]
+    : [...pool].sort((a, b) => used.lastIndexOf(a) - used.lastIndexOf(b))[0];
   used.push(line);
-  if (used.length > 40) used.splice(0, used.length - 40);
+  if (used.length > 300) used.splice(0, used.length - 300);
   return line;
 }
 
@@ -54,7 +79,7 @@ export function detectIntent(text) {
  * Plans the character's turn. Returns { messages: [{kind, text, meta}], delta } and mutates `state`.
  * state: { used: [], userCount, promptIdx, pending, postcardSent }
  */
-export function planReply(characterId, state, { text, choiceId }) {
+export function planReply(characterId, state, { text, choiceId, name, level = 0 }) {
   const c = byId[characterId];
   state.used ||= [];
   state.userCount = (state.userCount || 0) + 1;
@@ -71,27 +96,50 @@ export function planReply(characterId, state, { text, choiceId }) {
     delta = choice.delta;
   } else {
     const intent = detectIntent(text);
-    const topic = c.topics.find((t) => t.keys.some((k) => text.toLowerCase().includes(k)));
+    const x = EXTRA[c.id];
+    const lower = text.toLowerCase();
+    const defaults = [...c.defaults, ...x.more, ...LEVELED[c.id].slice(0, level + 1).flat()];
+    const isQuestion = /\?/.test(text) || /^\s*(what|why|how|when|where|who|which|do|does|did|are|is|can|could|would|will|have|has)\b/i.test(text);
+    // The first topic with something new to say wins; its own line comes before the follow-ups.
+    let topicLine = null;
+    c.topics.forEach((t, i) => {
+      if (topicLine || ![...t.keys, ...x.keys[i]].some((k) => hasWord(lower, k))) return;
+      // A question gets the lines that say something about the character before the one that asks back.
+      const lines = isQuestion ? [...x.topics[i], t.line] : [t.line, ...x.topics[i]];
+      topicLine = lines.find((l) => !state.used.includes(l)) || null;
+    });
     if (intent === 'rude') {
       out.push({ kind: 'text', text: pick(SHARED.rude, state.used) });
-      delta = -5;
+      delta = -4;
+    } else if (intent === 'name') {
+      out.push({ kind: 'text', text: name ? `${name}. I don\u2019t forget the name of someone I like talking to.` : 'You never told me. Go on, what is it?' });
+    } else if (intent === 'memory') {
+      out.push({ kind: 'text', text: pick(SHARED.memory, state.used) });
     } else if (intent === 'about') {
       out.push({ kind: 'text', text: pick(c.about, state.used) });
-    } else if (topic && !state.used.includes(topic.line)) {
-      state.used.push(topic.line);
-      out.push({ kind: 'text', text: topic.line });
+    } else if (topicLine) {
+      state.used.push(topicLine);
+      out.push({ kind: 'text', text: topicLine });
       delta = 3;
     } else if (intent === 'howareyou') {
-      out.push({ kind: 'text', text: `${pick(c.defaults, state.used)} ${pick(SHARED.askBack, state.used)}` });
+      const last = c.topics.length - 1;
+      const day = [...x.topics[last], ...x.asked].find((l) => !state.used.includes(l)) || pick(x.asked, state.used);
+      if (!state.used.includes(day)) state.used.push(day);
+      out.push({ kind: 'text', text: `${day} ${pick(SHARED.askBack, state.used)}` });
     } else if (intent && SHARED[intent]) {
       out.push({ kind: 'text', text: pick(SHARED[intent], state.used) });
-      if (intent === 'compliment') delta = 2;
-    } else if (text.trim().length < 4) {
+      if (intent === 'compliment' || intent === 'sorry') delta = 2;
+    } else if (isQuestion) {
+      out.push({ kind: 'text', text: pick(x.asked, state.used) });
+    } else if (text.trim().length < 4 && /[a-z]/i.test(text)) {
       out.push({ kind: 'text', text: pick(SHARED.short, state.used) });
       delta = 0;
     } else {
-      delta = text.length > 60 ? 2 : 1;
-      out.push({ kind: 'text', text: pick(c.defaults, state.used) });
+      // Saying the same thing again earns nothing, however long it is.
+      const said = text.toLowerCase().replace(/[^a-z ]/g, '').trim();
+      delta = state.said === said ? 0 : 1;
+      state.said = said;
+      out.push({ kind: 'text', text: pick(defaults, state.used) });
     }
   }
 
