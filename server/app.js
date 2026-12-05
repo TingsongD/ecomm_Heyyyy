@@ -402,6 +402,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     if (levelFor(m.score).level < RULES.dateMinLevel)
       return res.status(403).json({ error: `Dates unlock at ${LEVELS[RULES.dateMinLevel].name}.` });
     if (!state.date) {
+      if (req.body.resume) return res.status(409).json({ error: 'No date is under way.' });
       if (req.user.energy < RULES.dateEnergy) return res.status(402).json({ error: 'Not enough energy.' });
       q('UPDATE users SET energy = energy - ?, energy_at = ? WHERE id = ?').run(
         RULES.dateEnergy, req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);

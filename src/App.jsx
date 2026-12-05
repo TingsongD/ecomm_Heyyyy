@@ -113,7 +113,7 @@ export default function App() {
 
   // `replace` swaps the current history entry (closing a panel); otherwise Back returns to the previous screen.
   const setView = useCallback((v, replace = false) => {
-    if (hashFor(v) !== window.location.hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', hashFor(v));
+    if (hashFor(v) !== window.location.hash) window.history[replace ? 'replaceState' : 'pushState']({ inApp: !replace || !!window.history.state?.inApp }, '', hashFor(v));
     setViewState(v);
     setMenu(false);
   }, []);
@@ -244,7 +244,11 @@ export default function App() {
           ref={chatRef}
           match={active}
           sub={view.sub}
-          onSub={(sub) => setView({ name: 'chat', id: active.id, sub }, !sub)}
+          onSub={(sub) => {
+            // Closing a panel this app opened steps back over its entry, so Back does not land on the same chat twice.
+            if (!sub && view.sub && window.history.state?.inApp) window.history.back();
+            else setView({ name: 'chat', id: active.id, sub }, !sub);
+          }}
           typing={!!typing[active.id]}
           wallet={me.wallet}
           rules={boot.rules}
