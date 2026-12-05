@@ -125,7 +125,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
         if (!waiting) notify(e.message);
       } else {
         if (payload.queued) setQueued(null);
-        if (payload.text) setText(payload.text);
+        if (payload.text) setText((t) => t || payload.text);
         notify(e.message);
       }
     }

@@ -136,7 +136,7 @@ export function planReply(characterId, state, { text, choiceId, name, level = 0 
       delta = 0;
     } else {
       // Saying the same thing again earns nothing, however long it is.
-      const said = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const said = text.toLowerCase().replace(/[\p{P}\s]+/gu, ' ').trim();
       delta = state.said === said ? 0 : 1;
       state.said = said;
       out.push({ kind: 'text', text: pick(defaults, state.used) });
