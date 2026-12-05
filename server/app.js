@@ -406,7 +406,9 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
 
     if (choiceId == null && ai && (image || detectIntent(text) !== 'rude')) {
       const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
-      const sinceLast = rows.length - 1 - rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
+      // Her own messages since her last picture; none in view counts as long enough ago.
+      const lastPic = rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
+      const sinceLast = lastPic < 0 ? RULES.pictureGap : rows.slice(lastPic + 1).filter((r) => r.sender === 'character').length;
       const history = rows.map((r) => ({
         sender: r.sender,
         text: r.sender !== 'user' && r.kind === 'image' ? `[You sent a picture] ${r.text}` : r.text,
