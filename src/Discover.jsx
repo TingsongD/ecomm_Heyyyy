@@ -127,6 +127,7 @@ export default function Discover({ interests, onMatched, notify }) {
         <div className="empty">
           <h2>You have met everyone.</h2>
           <p className="muted">Your matches are waiting in Chats.</p>
+          {lastPass && <button className="btn" onClick={undo}>Undo pass on {lastPass.name.split(' ')[0]}</button>}
           {passed > 0 && (
             <button className="btn" onClick={() => api('/deck/reshuffle', {}).then(() => { setLastPass(null); load(); }).catch((e) => notify(e.message))}>See the ones you passed again</button>
           )}
