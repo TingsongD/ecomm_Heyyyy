@@ -5,8 +5,9 @@ import { createApp, RULES } from './app.js';
 import { planReply, detectIntent } from './engine.js';
 import { CHARACTERS, levelFor } from './characters.js';
 
-async function client() {
-  const app = createApp(openDb(':memory:'), { pace: 0 });
+async function client(pace = 0) {
+  const db = openDb(':memory:');
+  const app = createApp(db, { pace });
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
@@ -18,7 +19,7 @@ async function client() {
     if (set) cookie = set.split(';')[0];
     return { status: res.status, body: await res.json() };
   };
-  return { call, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
+  return { call, db, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
 }
 const settle = () => new Promise((r) => setTimeout(r, 60));
 
@@ -106,12 +107,13 @@ test('starting over while a reply is pending does not crash, and "boring day" is
   assert.equal(detectIntent('you are boring'), 'rude');
   assert.equal(detectIntent('you’re boring'), 'rude');
   assert.equal(detectIntent('you are really boring'), 'rude');
-  const t = await client();
+  // Paced, so the first reply is still pending when the second send arrives.
+  const t = await client(0.2);
   try {
     await t.call('POST', '/api/onboarding', { name: 'Sam', interests: [] });
     const deck = (await t.call('GET', '/api/deck')).body.deck;
     const match = (await t.call('POST', '/api/swipe', { characterId: deck[0].id, like: true })).body.match;
-    await settle();
+    while ((await t.call('GET', '/api/matches')).body.matches[0].replying) await settle();
     assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'hello there' })).status, 200);
     assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'again' })).status, 409);
     assert.equal((await t.call('POST', '/api/reset')).status, 200);
@@ -147,4 +149,49 @@ test('replies answer the question, match whole words and do not repeat', () => {
   for (let i = 0; i < 60; i++) seen.push(planReply('dax', state, { text: `still walking ${i}`, level: 4 }).messages[0].text);
   assert.ok(new Set(seen).size >= 34);
   seen.forEach((l, i) => assert.notEqual(l, seen[i - 1]));
+});
+
+test('the second date costs gems once, resuming is free, and a keepsake photo arrives at the top level', async () => {
+  const t = await client();
+  try {
+    await t.call('POST', '/api/onboarding', { name: 'Sam', interests: [] });
+    const deck = (await t.call('GET', '/api/deck')).body.deck;
+    const match = (await t.call('POST', '/api/swipe', { characterId: deck[0].id, like: true })).body.match;
+    await settle();
+    assert.equal((await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 })).status, 403);
+    assert.equal((await t.call('POST', `/api/date/${match.id}/start`, { resume: true })).status, 409);
+    t.db.prepare('UPDATE matches SET score = 60 WHERE id = ?').run(match.id);
+    const started = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 });
+    assert.equal(started.status, 200);
+    assert.equal(started.body.wallet.gems, RULES.startGems - RULES.secondDateGems);
+    assert.equal(started.body.wallet.energy, RULES.maxEnergy - RULES.dateEnergy);
+    // Resuming a paused date charges nothing.
+    const resumed = await t.call('POST', `/api/date/${match.id}/start`, { resume: true });
+    assert.deepEqual([resumed.body.date.idx, resumed.body.wallet.gems, resumed.body.wallet.energy],
+      [1, started.body.wallet.gems, started.body.wallet.energy]);
+    let d = resumed.body;
+    while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: 0 })).body;
+    assert.ok(d.date.gained > RULES.dateBonus);
+    assert.equal(d.match.dates[1].completed, 1);
+    await settle();
+    const after = (await t.call('GET', `/api/chat/${match.id}/messages`)).body.messages;
+    assert.ok(after.some((m) => m.sender === 'character' && m.id > d.messages[0].id), 'the character mentions the date');
+    // A replay costs energy but no gems and adds no points.
+    const gems = (await t.call('GET', '/api/me')).body.me.wallet.gems;
+    const replay = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 });
+    assert.equal(replay.body.wallet.gems, gems);
+    d = replay.body;
+    while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: 0 })).body;
+    assert.equal(d.date.gained, 0);
+
+    t.db.prepare('UPDATE matches SET score = 90 WHERE id = ?').run(match.id);
+    await t.call('POST', `/api/chat/${match.id}/send`, { text: 'tell me something new today' });
+    await settle();
+    const keepsake = (await t.call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'postcard').pop();
+    assert.equal(keepsake.meta.cost, RULES.keepsakeCost);
+    const before = (await t.call('GET', '/api/me')).body.me.wallet.gems;
+    const opened = await t.call('POST', `/api/messages/${keepsake.id}/unlock`);
+    assert.equal(opened.body.wallet.gems, before - RULES.keepsakeCost);
+    assert.ok(opened.body.message.text.length > 10);
+  } finally { t.close(); }
 });

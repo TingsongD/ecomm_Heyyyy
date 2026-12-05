@@ -137,6 +137,76 @@ const SCENES = {
       <circle cx="60" cy="40" r="16" fill="#f2e8cf" />
     </g>
   ),
+  vinyl: (
+    <g>
+      <rect width="320" height="200" fill="#3a2a4d" />
+      <rect x="40" y="30" width="140" height="140" rx="6" fill="#f26b4a" />
+      <path d="M40 120l140-60v110H40z" fill="#ffd166" opacity=".85" />
+      <circle cx="200" cy="100" r="68" fill="#1c1420" />
+      {[56, 44, 32].map((r) => <circle key={r} cx="200" cy="100" r={r} fill="none" stroke="#3d3346" strokeWidth="2" />)}
+      <circle cx="200" cy="100" r="20" fill="#f2e8cf" /><circle cx="200" cy="100" r="4" fill="#1c1420" />
+      <path d="M52 156h60" stroke="#1c1420" strokeWidth="3" strokeLinecap="round" />
+    </g>
+  ),
+  summit: (
+    <g>
+      <rect width="320" height="200" fill="#f4a261" />
+      <circle cx="250" cy="60" r="26" fill="#ffe8a3" />
+      <path d="M0 200L90 70l50 60 40-80 140 150z" fill="#6d597a" />
+      <path d="M90 70l22 26-20 8-14-10zM180 50l24 36-22 6-16-14z" fill="#f2e8cf" />
+      <path d="M0 200l60-50 70 30 80-40 110 60z" fill="#355070" />
+      <path d="M176 52q-30 60-50 148" stroke="#e76f51" strokeWidth="3" fill="none" strokeDasharray="6 5" />
+    </g>
+  ),
+  meadow: (
+    <g>
+      <rect width="320" height="200" fill="#bfe3c0" />
+      <rect y="120" width="320" height="80" fill="#6a994e" />
+      {[20, 60, 100, 220, 260, 300].map((x, i) => <path key={x} d={`M${x} 200q${i % 2 ? 6 : -6}-40 0-${60 + (i % 3) * 14}`} stroke="#386641" strokeWidth="4" fill="none" />)}
+      <path d="M160 200V96" stroke="#386641" strokeWidth="6" />
+      <path d="M160 170q-34-6-40-34 34 2 40 34zM160 160q34-6 40-34-34 2-40 34z" fill="#386641" />
+      {[96, 80, 64, 48].map((y, i) => <g key={y}><ellipse cx={150 - i} cy={y} rx="10" ry="7" fill="#c77dff" /><ellipse cx={171 + i} cy={y + 6} rx="10" ry="7" fill="#9d4edd" /></g>)}
+      <circle cx="160" cy="36" r="8" fill="#e0aaff" />
+    </g>
+  ),
+  desk: (
+    <g>
+      <rect width="320" height="200" fill="#1b1b2f" />
+      <rect y="150" width="320" height="50" fill="#3d2c2e" />
+      <rect x="70" y="40" width="180" height="104" rx="6" fill="#0f3460" stroke="#53536b" strokeWidth="5" />
+      <path d="M150 122l10-52 10 52zM154 70h12v-8h-12z" fill="#f2e8cf" /><path d="M166 64l60-14v28z" fill="#ffd166" opacity=".55" />
+      <path d="M70 122q45-10 90 0t90 0v22H70z" fill="#16213e" />
+      <rect x="150" y="144" width="20" height="10" fill="#53536b" />
+      <rect x="254" y="110" width="34" height="34" fill="#ffd166" transform="rotate(6 271 127)" /><path d="M260 122h20M260 130h14" stroke="#3d2c2e" strokeWidth="2" />
+      <path d="M30 150v-24h22v24z" fill="#e94560" /><path d="M52 132q10 0 10 8t-10 6" stroke="#e94560" strokeWidth="3" fill="none" />
+    </g>
+  ),
+  oven: (
+    <g>
+      <rect width="320" height="200" fill="#fbe9d0" />
+      <rect y="140" width="320" height="60" fill="#c9ada7" />
+      <rect x="40" y="96" width="240" height="60" rx="6" fill="#4a4e69" />
+      {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+        <g key={i}>
+          <circle cx={76 + (i % 4) * 56} cy={112 + Math.floor(i / 4) * 28} r="11" fill={i === 7 ? '#5c3d2e' : '#e9b872'} />
+          <circle cx={76 + (i % 4) * 56} cy={112 + Math.floor(i / 4) * 28} r="6" fill={i === 7 ? '#2f1f17' : '#c1121f'} />
+        </g>
+      ))}
+      <rect x="210" y="14" width="76" height="60" fill="#14112a" stroke="#9a8c98" strokeWidth="5" /><circle cx="262" cy="34" r="4" fill="#ffd166" />
+      <path d="M70 80q-8-14 0-26M130 80q-8-14 0-26" stroke="#c9ada7" strokeWidth="3" fill="none" strokeLinecap="round" />
+    </g>
+  ),
+  harbor: (
+    <g>
+      <rect width="320" height="200" fill="#a8dadc" />
+      <path d="M0 96q50-70 110-40t90-30 120 60v20H0z" fill="#457b9d" />
+      <rect y="100" width="320" height="100" fill="#1d6a8a" />
+      <path d="M96 150h128l-16 26H112z" fill="#3a86ff" /><path d="M96 150h128" stroke="#f2e8cf" strokeWidth="4" />
+      <path d="M150 162l-70-30M176 162l66-28" stroke="#e9c46a" strokeWidth="4" strokeLinecap="round" />
+      {[124, 190].map((y, i) => <path key={y} d={`M${30 + i * 190} ${y}q12-8 24 0t24 0`} stroke="#a8dadc" strokeWidth="2.5" fill="none" opacity=".7" />)}
+      <circle cx="52" cy="34" r="14" fill="#fff3b0" />
+    </g>
+  ),
 };
 
 export function Scene({ name }) {

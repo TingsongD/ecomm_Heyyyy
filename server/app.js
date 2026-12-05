@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import { MORE } from './more.js';
 import { CHARACTERS, INTERESTS, LEVELS, byId, levelFor, publicCharacter } from './characters.js';
 import { planReply, typingEta, llmReply, detectIntent } from './engine.js';
 
@@ -17,6 +18,10 @@ export const RULES = {
   dateEnergy: 3,
   dateMinLevel: 2,
   dateBonus: 6,
+  secondDateLevel: 3,
+  secondDateGems: 12,
+  keepsakeLevel: 4,
+  keepsakeCost: 15,
 };
 
 export function createApp(db, { pace = 1, staticDir } = {}) {
@@ -50,6 +55,8 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
       nextEnergyAt: user.energy >= RULES.maxEnergy ? null : user.energy_at + RULES.regenMs,
       gems: user.gems,
       canClaim: user.last_claim !== today,
+      // Daily gems reset at midnight UTC.
+      nextClaimAt: Date.parse(`${today}T00:00:00Z`) + 86400000,
     };
   }
 
@@ -163,7 +170,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
   const msgView = (m) => {
     let meta = JSON.parse(m.meta);
     // A locked postcard reveals neither its caption nor which picture it is.
-    if (m.kind === 'postcard' && meta.locked) meta = { locked: true };
+    if (m.kind === 'postcard' && meta.locked) meta = { locked: true, cost: meta.cost || RULES.unlockCost };
     return {
       id: m.id, matchId: m.match_id, sender: m.sender, kind: m.kind, meta, at: m.created_at, seen: !!m.seen,
       text: m.kind === 'postcard' && meta.locked ? '' : m.text,
@@ -185,12 +192,15 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
       replying: replying.has(m.id),
       unread,
       last: last ? msgView(last) : null,
-      date: {
-        title: c.date.title,
-        unlocked: levelFor(m.score).level >= RULES.dateMinLevel,
-        completed: state.datesDone || 0,
-        active: d ? dateScene(c, d) : null,
-      },
+      dates: datesOf(c).map((dt, idx) => ({
+        idx,
+        title: dt.title,
+        minLevel: dt.minLevel,
+        gems: dt.gems,
+        unlocked: levelFor(m.score).level >= dt.minLevel,
+        completed: doneCount(state, idx),
+        active: !!d && (d.idx || 0) === idx,
+      })),
     };
   }
 
@@ -340,6 +350,12 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     replying.add(m.id);
     const mine = insertMessage(m.id, 'user', 'text', text);
     const plan = planReply(c.id, state, { text, choiceId, name: req.user.name, level: levelFor(m.score).level });
+    if (levelFor(m.score).level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
+      state.keepsakeSent = true;
+      const k = MORE[c.id].keepsake;
+      plan.messages.push({ kind: 'text', text: 'I’ve been keeping one photo back. It’s yours if you want it.' },
+        { kind: 'postcard', text: k.caption, meta: { scene: k.scene, locked: true, cost: RULES.keepsakeCost } });
+    }
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 
@@ -371,17 +387,28 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     if (!row) return res.status(404).json({ error: 'No such message.' });
     const meta = JSON.parse(row.meta);
     if (!meta.locked) return res.json({ message: msgView(row), wallet: wallet(req.user) });
-    if (!spendGems(req.user, RULES.unlockCost)) return res.status(402).json({ error: 'Not enough gems.' });
+    if (!spendGems(req.user, meta.cost || RULES.unlockCost)) return res.status(402).json({ error: 'Not enough gems.' });
     meta.locked = false;
     q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), row.id);
     res.json({ message: msgView({ ...row, meta: JSON.stringify(meta) }), wallet: wallet(getUser(req.user.id)) });
   });
 
   // --- dates -----------------------------------------------------------
+  // The first date opens at Friends for energy alone; the second opens at Close and costs gems once.
+  function datesOf(c) {
+    return [
+      { ...c.date, minLevel: RULES.dateMinLevel, gems: 0, after: MORE[c.id].afterDate },
+      { ...MORE[c.id].date, minLevel: RULES.secondDateLevel, gems: RULES.secondDateGems, after: MORE[c.id].afterSecond },
+    ];
+  }
+  const doneCount = (state, idx) => (idx === 0 ? state.datesDone || 0 : state.dates2Done || 0);
+
   function dateScene(c, d) {
-    const scenes = c.date.scenes;
+    const dt = datesOf(c)[d.idx || 0];
+    const scenes = dt.scenes;
     return {
-      title: c.date.title,
+      idx: d.idx || 0,
+      title: dt.title,
       sceneIndex: d.scene,
       sceneCount: scenes.length,
       progressPct: Math.round((d.scene / scenes.length) * 100),
@@ -399,14 +426,19 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
     if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
-    if (levelFor(m.score).level < RULES.dateMinLevel)
-      return res.status(403).json({ error: `Dates unlock at ${LEVELS[RULES.dateMinLevel].name}.` });
     if (!state.date) {
       if (req.body.resume) return res.status(409).json({ error: 'No date is under way.' });
+      const idx = req.body.idx === 1 ? 1 : 0;
+      const dt = datesOf(c)[idx];
+      if (levelFor(m.score).level < dt.minLevel)
+        return res.status(403).json({ error: `This date unlocks at ${LEVELS[dt.minLevel].name}.` });
       if (req.user.energy < RULES.dateEnergy) return res.status(402).json({ error: 'Not enough energy.' });
+      // Gems are paid once; replays cost energy only.
+      const gems = doneCount(state, idx) ? 0 : dt.gems;
+      if (gems && !spendGems(req.user, gems)) return res.status(402).json({ error: 'Not enough gems.' });
       q('UPDATE users SET energy = energy - ?, energy_at = ? WHERE id = ?').run(
         RULES.dateEnergy, req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
-      state.date = { scene: 0, gained: 0 };
+      state.date = { idx, scene: 0, gained: 0 };
       q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     }
     res.json({ date: dateScene(c, state.date), wallet: wallet(getUser(req.user.id)) });
@@ -418,29 +450,32 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
     const d = state.date;
-    const ch = d && c.date.scenes[d.scene]?.choices[req.body.choiceId];
+    const dt = d && datesOf(c)[d.idx || 0];
+    const ch = d && dt.scenes[d.scene]?.choices[req.body.choiceId];
     if (!ch) return res.status(400).json({ error: 'That choice is not available.' });
     d.scene += 1;
     d.outcome = ch.reply;
     d.gained += ch.delta;
-    const replay = (state.datesDone || 0) > 0;
+    const replay = doneCount(state, d.idx || 0) > 0;
     const view = dateScene(c, d);
     let systems = [];
     if (view.finished) {
       state.date = null;
-      state.datesDone = (state.datesDone || 0) + 1;
+      if (d.idx) state.dates2Done = (state.dates2Done || 0) + 1; else state.datesDone = (state.datesDone || 0) + 1;
     }
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     if (view.finished) {
       // Replays are for the story; only the first run moves the relationship.
       const gain = replay ? 0 : d.gained + RULES.dateBonus;
       const first = c.name.split(' ')[0];
-      const notes = [`You went on a date with ${first}: ${c.date.title}.`, ...(gain ? applyDelta(m.id, gain) : [])];
+      const notes = [`You went on a date with ${first}: ${dt.title}.`, ...(gain ? applyDelta(m.id, gain) : [])];
       systems = notes.map((n) => insertMessage(m.id, 'system', 'system', n));
       view.gained = gain;
     }
     const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
     res.json({ date: view, match: matchView(fresh), messages: systems.map(msgView), wallet: wallet(getUser(req.user.id)) });
+    // The character brings the date up afterwards, the first time through.
+    if (view.finished && !replay && !fresh.ended && !replying.has(m.id)) deliver(m.id, [{ kind: 'text', text: dt.after }], 0, 2500);
   });
 
   // --- events ----------------------------------------------------------

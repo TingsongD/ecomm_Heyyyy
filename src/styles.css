@@ -261,7 +261,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 @media (max-width: 380px) {
   .nav span { display: none; }
-  .level-pill { display: none; }
+  .chat-head .avatar { display: none; }
 }
 /* Phones on their side: card and profile sit next to each other. */
 @media (max-width: 960px) and (max-height: 520px) and (orientation: landscape) {
@@ -274,3 +274,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   .card-info h2 { font-size: 19px; }
   .messages { padding-top: 8px; padding-bottom: 8px; }
 }
+
+.how { margin-top: 10px; font-size: 13px; }
+.how summary { cursor: pointer; font-weight: 600; }
+.how ul { margin: 8px 0; padding-left: 18px; display: grid; gap: 4px; }
+.how p { margin: 0; color: var(--muted, #6b6577); }
+.date-card + .date-card { margin-top: 12px; }

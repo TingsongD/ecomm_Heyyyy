@@ -73,6 +73,11 @@ function Wallet({ wallet, rules, onWallet, notify }) {
     if (wallet.nextEnergyAt && left === 0) api('/me').then((d) => onWallet(d.me.wallet)).catch(() => {});
   }, [left === 0, wallet.nextEnergyAt]);
   const act = (path) => api(path, {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
+  const untilClaim = Math.max(0, (wallet.nextClaimAt || 0) - Date.now());
+  const claimIn = untilClaim >= 3600000 ? `${Math.floor(untilClaim / 3600000)}h ${Math.floor(untilClaim / 60000) % 60}m` : `${Math.ceil(untilClaim / 60000)}m`;
+  useEffect(() => {
+    if (!wallet.canClaim && wallet.nextClaimAt && untilClaim === 0) api('/me').then((d) => onWallet(d.me.wallet)).catch(() => {});
+  }, [untilClaim === 0]);
   const mmss = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
   return (
     <section className="wallet" aria-label="Energy and gems">
@@ -82,11 +87,13 @@ function Wallet({ wallet, rules, onWallet, notify }) {
       </div>
       <div className="bar" aria-hidden="true"><i style={{ width: `${(wallet.energy / wallet.maxEnergy) * 100}%` }} /></div>
       <p className="wallet-note">
-        {wallet.nextEnergyAt ? `+1 energy in ${mmss}` : 'Energy full. Each message uses 1.'}
+        {wallet.nextEnergyAt
+          ? `+1 energy in ${mmss} · full in ${Math.ceil((left + (wallet.maxEnergy - wallet.energy - 1) * rules.regenMs) / 60000)} min`
+          : 'Energy full. Each message uses 1.'}
       </p>
       <div className="wallet-actions">
         <button className="btn small" disabled={!wallet.canClaim} onClick={() => act('/gems/claim')}>
-          {wallet.canClaim ? `Claim ${rules.dailyGems} daily gems` : 'Daily gems claimed'}
+          {wallet.canClaim ? `Claim ${rules.dailyGems} daily gems` : `Daily gems again in ${claimIn}`}
         </button>
         {wallet.energy < wallet.maxEnergy && (
           <button className="btn small" disabled={wallet.gems < rules.refillCost} onClick={() => act('/energy/refill')}>
