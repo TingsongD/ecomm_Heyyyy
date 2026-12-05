@@ -250,7 +250,9 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
   }
 
   // Generated pictures are paid for by whoever runs the app, so they are capped whatever a player asks for.
-  const pictureCap = Number(process.env.PICTURES_PER_DAY) || RULES.picturesPerDay;
+  const capEnv = Number.parseInt(process.env.PICTURES_PER_DAY ?? '', 10);
+  // 0 switches generated pictures off.
+  const pictureCap = capEnv >= 0 ? capEnv : RULES.picturesPerDay;
   function takePicture(userId) {
     const since = now() - 86400000;
     q('DELETE FROM picture_log WHERE at < ?').run(since);
