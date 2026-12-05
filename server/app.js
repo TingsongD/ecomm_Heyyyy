@@ -425,12 +425,16 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
       // Her own messages since her last picture; none in view counts as long enough ago.
       const lastPic = rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
       const sinceLast = lastPic < 0 ? RULES.pictureGap : rows.slice(lastPic + 1).filter((r) => r.sender === 'character').length;
-      const history = rows.map((r) => ({
-        sender: r.sender,
-        text: r.sender !== 'user' && r.kind === 'image' ? `[You sent a picture] ${r.text}` : r.text,
-        // Only the picture just sent is shown to the model again.
-        image: r.id === mine.id && image ? image.url : null,
-      }));
+      // The model is shown their last few pictures, so a follow-up question about one can be answered.
+      const shown = new Set(rows.filter((r) => r.sender === 'user' && r.kind === 'image').slice(-3).map((r) => r.id));
+      const history = rows.map((r) => {
+        const pic = shown.has(r.id) && q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(JSON.parse(r.meta || '{}').media), req.user.id);
+        return {
+          sender: r.sender,
+          text: r.sender !== 'user' && r.kind === 'image' ? `[You sent a picture] ${r.text}` : r.text,
+          image: pic ? `data:${pic.mime};base64,${Buffer.from(pic.data).toString('base64')}` : null,
+        };
+      });
       const mayPhoto = (ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap) && takePicture(req.user.id);
       const written = await ai.reply(c.id, history, { levelName: levelFor(m.score).name, userName: req.user.name, mayPhoto });
       // A picture that was allowed but not sent does not count against the cap.
