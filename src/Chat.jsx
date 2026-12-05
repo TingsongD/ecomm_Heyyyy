@@ -313,13 +313,13 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
           <section className="date-card" key={dt.idx}>
             <p className="eyebrow">{dt.idx ? 'Second date' : 'Date'}</p>
             <h3>{dt.title}</h3>
-            {!dt.unlocked ? (
-              <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[dt.minLevel].name}{dt.gems ? ` · ${dt.gems} gems` : ''}.</p>
-            ) : dt.active ? (
+            {dt.active ? (
               <>
                 <button className="btn primary" disabled={match.ended} onClick={() => onSub('date')}>Resume date</button>
                 <p className="muted small">Already paid for. Picks up where you paused.</p>
               </>
+            ) : !dt.unlocked ? (
+              <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[dt.minLevel].name}{dt.gems ? ` · ${dt.gems} gems` : ''}.</p>
             ) : (
               <>
                 <button className="btn primary" disabled={match.ended || match.dates.some((x) => x.active)} onClick={() => startDate(dt.idx)}>
