@@ -42,6 +42,36 @@ function Picture({ msg }) {
   );
 }
 
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
+
+/** A voice message: a play button, and the words said in it. */
+function Voice({ msg }) {
+  const ref = useRef(null);
+  const [playing, setPlaying] = useState(false);
+  const [length, setLength] = useState(null);
+  const who = msg.sender === 'user' ? 'your' : 'their';
+  return (
+    <div className="bubble voice">
+      <audio
+        ref={ref}
+        src={`/api/media/${msg.meta.media}`}
+        preload="metadata"
+        onLoadedMetadata={(e) => Number.isFinite(e.target.duration) && setLength(e.target.duration)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+      />
+      <button type="button" className="btn play" aria-label={playing ? `Pause ${who} voice message` : `Play ${who} voice message`}
+        onClick={() => (playing ? ref.current.pause() : ref.current.play().catch(() => {}))}>
+        {playing ? <Icon.pause /> : <Icon.play />}
+      </button>
+      <span className="voice-text"><small>Voice message{length ? ` · ${clock(length)}` : ''}</small>{msg.text}</span>
+    </div>
+  );
+}
+
+const MAX_VOICE_SECONDS = 60;
+
 function NoEnergy({ wallet, rules, onWallet, notify }) {
   const [, tick] = useState(0);
   useEffect(() => {
@@ -118,6 +148,47 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (!file || !file.type.startsWith('image/')) return;
     shrink(file).then(setImage).catch(() => notify('That picture could not be read.'));
   };
+  // The recording in progress: { recorder, seconds }, or null.
+  const [rec, setRec] = useState(null);
+  const recRef = useRef(null);
+  const stopVoice = (keep) => {
+    const r = recRef.current;
+    if (!r) return;
+    recRef.current = null;
+    r.keep = keep;
+    clearInterval(r.timer);
+    if (r.recorder.state !== 'inactive') r.recorder.stop();
+    setRec(null);
+  };
+  const startVoice = async () => {
+    if (typing) return notify(`Wait for ${first} to finish, then record.`);
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return notify('This browser cannot record voice messages.');
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      return notify('Allow the microphone to send a voice message.');
+    }
+    const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+    const r = { recorder, chunks: [], keep: false, started: Date.now() };
+    recorder.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      if (!r.keep) return;
+      const reader = new FileReader();
+      reader.onload = () => send({ voice: reader.result });
+      reader.readAsDataURL(new Blob(r.chunks, { type: recorder.mimeType }));
+    };
+    r.timer = setInterval(() => {
+      const seconds = Math.floor((Date.now() - r.started) / 1000);
+      if (seconds >= MAX_VOICE_SECONDS) stopVoice(true); else setRec({ seconds });
+    }, 250);
+    recRef.current = r;
+    recorder.start();
+    setRec({ seconds: 0 });
+  };
+  // Leaving the chat drops a recording in progress.
+  useEffect(() => () => stopVoice(false), [match.id]);
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
@@ -167,6 +238,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
       if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
       return;
     }
+    if (typing && payload.voice) return notify(`Wait for ${first} to finish, then record again.`);
     if (typing && payload.image) return notify(`Wait for ${first} to finish, then send the picture.`);
     if (typing) {
       // Held until the reply lands, then sent.
@@ -175,11 +247,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     }
     setBusy(true);
     try {
-      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId, image: payload.image });
+      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId, image: payload.image, voice: payload.voice });
       setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
       onWallet(d.wallet);
       if (payload.queued) setQueued(null);
-      else if (payload.image || payload.text === text) setText('');
+      else if (!payload.voice && (payload.image || payload.text === text)) setText('');
       if (payload.image) setImage(null);
     } catch (e) {
       const waiting = e.message.startsWith('Wait for the reply');
@@ -281,6 +353,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                 {m.kind === 'postcard'
                   ? <Postcard msg={m} cost={rules.unlockCost} onUnlock={() => unlock(m.id)} />
                   : m.kind === 'image' ? <Picture msg={m} />
+                    : m.kind === 'voice' ? <Voice msg={m} />
                     : <p className="bubble">{m.text}</p>}
                 {m === lastMine && <small className="receipt">{m.seen ? 'Read' : 'Sent'}</small>}
               </div>
@@ -314,28 +387,38 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                 <button type="button" className="btn small" onClick={() => { setImage(null); boxRef.current?.focus(); }}>Remove picture</button>
               </div>
             )}
-            <div className="composer-row">
-              <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; boxRef.current?.focus(); }} />
-              <button type="button" className="btn attach" disabled={noEnergy} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
-              <textarea
-                ref={boxRef}
-                rows={1}
-                value={text}
-                maxLength={500}
-                placeholder={noEnergy ? 'Out of energy' : image ? 'Add a message' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
-                disabled={noEnergy}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
-                }}
-                onPaste={(e) => {
-                  const file = [...e.clipboardData.files].find((f) => f.type.startsWith('image/'));
-                  if (file) { e.preventDefault(); attach(file); }
-                }}
-                autoFocus
-              />
-              <button className="btn primary send" disabled={(!text.trim() && !image) || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
+            {rec ? (
+              <div className="composer-row recording" role="status">
+                <span className="rec-dot" aria-hidden="true" />
+                <span className="rec-time">Recording {clock(rec.seconds)} <small>of {clock(MAX_VOICE_SECONDS)}</small></span>
+                <button type="button" className="btn small" onClick={() => stopVoice(false)}>Cancel</button>
+                <button type="button" className="btn primary send" aria-label="Send voice message" onClick={() => stopVoice(true)}><Icon.send /></button>
+              </div>
+            ) : (
+              <div className="composer-row">
+                <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; boxRef.current?.focus(); }} />
+                <button type="button" className="btn attach" disabled={noEnergy} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
+                <button type="button" className="btn attach" disabled={noEnergy || busy || !!image || queued != null} aria-label="Record a voice message" title="Record a voice message" onClick={startVoice}><Icon.mic /></button>
+                <textarea
+                  ref={boxRef}
+                  rows={1}
+                  value={text}
+                  maxLength={500}
+                  placeholder={noEnergy ? 'Out of energy' : image ? 'Add a message' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
+                  disabled={noEnergy}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+                  }}
+                  onPaste={(e) => {
+                    const file = [...e.clipboardData.files].find((f) => f.type.startsWith('image/'));
+                    if (file) { e.preventDefault(); attach(file); }
+                  }}
+                  autoFocus
+                />
+                <button className="btn primary send" disabled={(!text.trim() && !image) || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
             </div>
+            )}
           </form>
         )}
       </section>

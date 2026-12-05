@@ -24,6 +24,8 @@ export const RULES = {
   keepsakeLevel: 4,
   keepsakeCost: 15,
   maxImageBytes: 2 * 1024 * 1024,
+  // About two minutes of recorded speech.
+  maxVoiceBytes: 2 * 1024 * 1024,
   // A character sends at most one generated picture per this many of their messages, unless asked for one.
   pictureGap: 6,
   // Generated pictures per rolling day: for one browser, and for everyone together (PICTURES_PER_DAY overrides the total).
@@ -31,6 +33,7 @@ export const RULES = {
   picturesPerDay: 200,
 };
 
+const VOICE_URL = /^data:(audio\/(?:webm|ogg|mp4|mpeg|wav))(?:;codecs=[\w.,-]+)?;base64,([A-Za-z0-9+/=]+)$/;
 const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
 const ASKS_PICTURE = /\b(photo|picture|pic|selfie|image|snapshot|show me|draw)\b/i;
 
@@ -265,8 +268,15 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
   app.get('/api/media/:id', (req, res) => {
     const row = q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(req.params.id), req.user.id);
     if (!row) return res.status(404).json({ error: 'No such picture.' });
-    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
-      .send(Buffer.from(row.data));
+    const data = Buffer.from(row.data);
+    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' });
+    // Safari only plays audio it can fetch in byte ranges.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (!range || (!range[1] && !range[2])) return res.send(data);
+    const start = range[1] ? Number(range[1]) : Math.max(0, data.length - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+    if (start > end) return res.status(416).set('Content-Range', `bytes */${data.length}`).end();
+    res.status(206).set('Content-Range', `bytes ${start}-${end}/${data.length}`).send(data.subarray(start, end + 1));
   });
 
   function insertMessage(matchId, sender, kind, text, meta = {}) {
@@ -325,7 +335,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     const step = () => {
       if (!exists()) return stop();
       const msg = messages[i];
-      const eta = msg.make ? 20000 : typingEta(msg.text);
+      const eta = msg.make && msg.kind !== 'voice' ? 20000 : typingEta(msg.text);
       typing.add(matchId);
       emit(userId, 'typing', { matchId, etaMs: eta * pace });
       // A generated picture takes as long as the model does; if it fails, the message is skipped.
@@ -333,14 +343,15 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
       const land = (made) => {
         typing.delete(matchId);
         if (!exists()) return stop();
-        if (msg.make && !made) {
+        if (msg.make && !made && msg.kind !== 'voice') {
           i += 1;
           if (i < messages.length) return later(step, 300);
           // Nothing else is coming, so tell the browser the character has stopped typing.
           emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
           return stop();
         }
-        const row = insertMessage(matchId, 'character', msg.kind, msg.text, made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
+        // A voice reply that could not be spoken arrives as text instead.
+        const row = insertMessage(matchId, 'character', msg.make && !made ? 'text' : msg.kind, msg.text, made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
         const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
         const systems = notes.map((n) => insertMessage(matchId, 'system', 'system', n));
         const fresh = q('SELECT * FROM matches WHERE id = ?').get(matchId);
@@ -390,8 +401,26 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
       if (data.length > RULES.maxImageBytes) return res.status(413).json({ error: 'That picture is too large.' });
       image = { mime: found[1], data, url: req.body.image };
     }
-    if (!text && !image) return res.status(400).json({ error: 'Write something first.' });
+    let voice = null;
+    if (req.body.voice != null && choiceId == null && !image) {
+      const found = VOICE_URL.exec(String(req.body.voice));
+      const data = found && Buffer.from(found[2], 'base64');
+      if (!data || !data.length) return res.status(400).json({ error: 'That recording could not be read.' });
+      if (data.length > RULES.maxVoiceBytes) return res.status(413).json({ error: 'That recording is too long.' });
+      if (!ai) return res.status(503).json({ error: 'Voice messages need the AI model, which is switched off.' });
+      voice = { mime: found[1], data };
+    }
+    if (!text && !image && !voice) return res.status(400).json({ error: 'Write something first.' });
     if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
+    if (voice) {
+      // What they said becomes the message text, so the reply is planned and scored like a typed one.
+      replying.add(m.id);
+      text = ((await ai.transcribe(voice.mime, voice.data)) || '').trim().slice(0, 500);
+      if (!text) {
+        replying.delete(m.id);
+        return res.status(422).json({ error: 'Could not make out any words in that recording.' });
+      }
+    }
 
     q('UPDATE users SET energy = energy - 1, energy_at = ? WHERE id = ?').run(
       req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
@@ -407,7 +436,8 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     replying.add(m.id);
     const mine = image
       ? insertMessage(m.id, 'user', 'image', text, { media: saveMedia(req.user.id, image.mime, image.data) })
-      : insertMessage(m.id, 'user', 'text', text);
+      : voice ? insertMessage(m.id, 'user', 'voice', text, { media: saveMedia(req.user.id, voice.mime, voice.data) })
+        : insertMessage(m.id, 'user', 'text', text);
     const plan = planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: levelFor(m.score).level });
     // Without a model nobody can see the picture, so the character asks about it instead of guessing.
     if (image && !ai) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
@@ -421,7 +451,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 
     if (choiceId == null && ai && (image || detectIntent(text) !== 'rude')) {
-      const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
+      const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
       // Her own messages since her last picture; none in view counts as long enough ago.
       const lastPic = rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
       const sinceLast = lastPic < 0 ? RULES.pictureGap : rows.slice(lastPic + 1).filter((r) => r.sender === 'character').length;
@@ -440,7 +470,10 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
       // A picture that was allowed but not sent does not count against the cap.
       if (mayPhoto && !written?.photo) q('DELETE FROM picture_log WHERE rowid = (SELECT MAX(rowid) FROM picture_log WHERE user_id = ?)').run(req.user.id);
       if (written) {
-        plan.messages[0] = { kind: 'text', text: written.text };
+        // A voice message is answered out loud.
+        plan.messages[0] = voice
+          ? { kind: 'voice', text: written.text, make: () => ai.speak(c.id, written.text) }
+          : { kind: 'text', text: written.text };
         if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: () => ai.picture(c.id, written.photo) });
       }
     }
