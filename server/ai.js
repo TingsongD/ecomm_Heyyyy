@@ -119,7 +119,9 @@ async function transcribe(mime, data) {
       body: form,
     });
     if (!res.ok) throw new Error(`/audio/transcriptions ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    return String((await res.json()).text || '');
+    const { text } = await res.json();
+    if (typeof text !== 'string') throw new Error('/audio/transcriptions returned no text');
+    return text;
   } catch (e) {
     console.error('AI transcription failed:', e.message);
     return null;
