@@ -319,7 +319,10 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
         if (!exists()) return stop();
         if (msg.make && !made) {
           i += 1;
-          return i < messages.length ? later(step, 300) : stop();
+          if (i < messages.length) return later(step, 300);
+          // Nothing else is coming, so tell the browser the character has stopped typing.
+          emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
+          return stop();
         }
         const row = insertMessage(matchId, 'character', msg.kind, msg.text, made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
         const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
