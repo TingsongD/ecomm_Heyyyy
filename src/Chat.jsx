@@ -167,13 +167,16 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
 
   const startDate = () => api(`/date/${match.id}/start`, {})
     .then((d) => { setDate(d.date); onWallet(d.wallet); onSub('date'); })
-    .catch((e) => { notify(e.message); if (sub === 'date') onSub(null); });
+    .catch((e) => notify(e.message));
   const closeDate = () => { setDate(null); onSub(null); load(); };
   // The address says a date is open (reload, Back or Forward): pick it up where it was, or drop it.
   useEffect(() => {
     if (sub !== 'date') { setDate(null); return; }
     if (date) return;
-    if (match.date.active) startDate(); else onSub(null);
+    // Resuming never charges: with no date under way on the server the address is dropped instead.
+    api(`/date/${match.id}/start`, { resume: true })
+      .then((d) => { setDate(d.date); onWallet(d.wallet); })
+      .catch(() => onSub(null));
   }, [sub]);
   useEffect(() => {
     if (!panel) return undefined;
