@@ -104,6 +104,8 @@ test('rudeness ends a chat and gems rekindle it', async () => {
 test('starting over while a reply is pending does not crash, and "boring day" is not rude', async () => {
   assert.notEqual(detectIntent('I had a boring day'), 'rude');
   assert.equal(detectIntent('you are boring'), 'rude');
+  assert.equal(detectIntent('you’re boring'), 'rude');
+  assert.equal(detectIntent('you are really boring'), 'rude');
   const t = await client();
   try {
     await t.call('POST', '/api/onboarding', { name: 'Sam', interests: [] });

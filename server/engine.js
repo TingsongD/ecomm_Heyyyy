@@ -25,7 +25,7 @@ const SHARED = {
 };
 
 const PATTERNS = [
-  ['rude', /\b(shut up|stupid|idiot|hate you|you('re| are) (so )?boring|ugly|dumb|go away|loser)\b/i],
+  ['rude', /\b(shut up|stupid|idiot|hate you|you(['’]re| are) (so |really |very )?boring|ugly|dumb|go away|loser)\b/i],
   ['bye', /\b(bye|goodnight|good night|gtg|see you|talk later|gotta go)\b/i],
   ['thanks', /\b(thanks|thank you|thx)\b/i],
   ['sad', /\b(sad|lonely|awful|terrible|bad day|rough day|exhausted|depress|anxious|cried|crying|miserable)\b/i],
