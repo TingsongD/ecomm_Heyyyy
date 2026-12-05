@@ -249,7 +249,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
   app.get('/api/media/:id', (req, res) => {
     const row = q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(req.params.id), req.user.id);
     if (!row) return res.status(404).json({ error: 'No such picture.' });
-    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' })
+    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
       .send(Buffer.from(row.data));
   });
 
