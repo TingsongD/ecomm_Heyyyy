@@ -106,7 +106,7 @@ async function picture(characterId, description) {
   }
 }
 
-/** Returns the words spoken in a recording, or null. */
+/** Returns the words spoken in a recording ('' when there are none), or null on failure. */
 async function transcribe(mime, data) {
   try {
     const form = new FormData();
@@ -119,7 +119,7 @@ async function transcribe(mime, data) {
       body: form,
     });
     if (!res.ok) throw new Error(`/audio/transcriptions ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    return (await res.json()).text || null;
+    return String((await res.json()).text || '');
   } catch (e) {
     console.error('AI transcription failed:', e.message);
     return null;

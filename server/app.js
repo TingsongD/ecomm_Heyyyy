@@ -26,6 +26,8 @@ export const RULES = {
   maxImageBytes: 2 * 1024 * 1024,
   // About two minutes of recorded speech.
   maxVoiceBytes: 2 * 1024 * 1024,
+  // A minute of fast speech fits.
+  maxVoiceChars: 1500,
   // A character sends at most one generated picture per this many of their messages, unless asked for one.
   pictureGap: 6,
   // Generated pictures per rolling day: for one browser, and for everyone together (PICTURES_PER_DAY overrides the total).
@@ -379,7 +381,37 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     }, leadMs);
   }
 
+  const spendEnergy = (user) => q('UPDATE users SET energy = energy - 1, energy_at = ? WHERE id = ?').run(
+    user.energy >= RULES.maxEnergy ? now() : user.energy_at, user.id);
+
   app.post('/api/chat/:id/send', async (req, res) => {
+    // A recording is turned into words first. The chat is read after that, since it can change meanwhile.
+    let voice = null;
+    if (req.body.voice != null && req.body.choiceId == null && req.body.image == null) {
+      const found = VOICE_URL.exec(String(req.body.voice));
+      const data = found && Buffer.from(found[2], 'base64');
+      if (!data || !data.length) return res.status(400).json({ error: 'That recording could not be read.' });
+      if (data.length > RULES.maxVoiceBytes) return res.status(413).json({ error: 'That recording is too long.' });
+      if (!ai) return res.status(503).json({ error: 'Voice messages need the AI model, which is switched off.' });
+      const before = ownMatch(req, res);
+      if (!before) return;
+      if (before.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
+      if (replying.has(before.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
+      if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
+      replying.add(before.id);
+      const heard = await ai.transcribe(found[1], data);
+      replying.delete(before.id);
+      req.user = getUser(req.user.id);
+      if (!req.user) return res.status(404).json({ error: 'No such chat.' });
+      if (heard == null) return res.status(502).json({ error: 'That recording could not be heard. Try again.' });
+      const said = heard.trim().slice(0, RULES.maxVoiceChars);
+      if (!said) {
+        // Listening is paid for, so a recording with no words in it still costs the energy.
+        if (req.user.energy >= 1) { spendEnergy(req.user); pushWallet(req.user.id); }
+        return res.status(422).json({ error: 'Could not make out any words in that recording.' });
+      }
+      voice = { mime: found[1], data, text: said };
+    }
     const m = ownMatch(req, res);
     if (!m) return;
     if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
@@ -387,7 +419,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
     const choiceId = Number.isInteger(req.body.choiceId) ? req.body.choiceId : null;
-    let text = String(req.body.text || '').trim().slice(0, 500);
+    let text = voice ? voice.text : String(req.body.text || '').trim().slice(0, 500);
     if (choiceId != null) {
       const ch = state.pending && c.prompts[state.pending.prompt]?.choices[choiceId];
       if (!ch) return res.status(400).json({ error: 'That choice is no longer available.' });
@@ -401,29 +433,9 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
       if (data.length > RULES.maxImageBytes) return res.status(413).json({ error: 'That picture is too large.' });
       image = { mime: found[1], data, url: req.body.image };
     }
-    let voice = null;
-    if (req.body.voice != null && choiceId == null && !image) {
-      const found = VOICE_URL.exec(String(req.body.voice));
-      const data = found && Buffer.from(found[2], 'base64');
-      if (!data || !data.length) return res.status(400).json({ error: 'That recording could not be read.' });
-      if (data.length > RULES.maxVoiceBytes) return res.status(413).json({ error: 'That recording is too long.' });
-      if (!ai) return res.status(503).json({ error: 'Voice messages need the AI model, which is switched off.' });
-      voice = { mime: found[1], data };
-    }
     if (!text && !image && !voice) return res.status(400).json({ error: 'Write something first.' });
     if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
-    if (voice) {
-      // What they said becomes the message text, so the reply is planned and scored like a typed one.
-      replying.add(m.id);
-      text = ((await ai.transcribe(voice.mime, voice.data)) || '').trim().slice(0, 500);
-      if (!text) {
-        replying.delete(m.id);
-        return res.status(422).json({ error: 'Could not make out any words in that recording.' });
-      }
-    }
-
-    q('UPDATE users SET energy = energy - 1, energy_at = ? WHERE id = ?').run(
-      req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
+    spendEnergy(req.user);
     // Answering retires the choices on the prompt it answers.
     const lastPrompt = q("SELECT * FROM messages WHERE match_id = ? AND sender = 'character' ORDER BY id DESC LIMIT 1").get(m.id);
     if (lastPrompt) {

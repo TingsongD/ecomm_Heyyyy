@@ -299,11 +299,19 @@ test('a voice message is transcribed, answered out loud, and playable in byte ra
   assert.equal(messages.filter((x) => x.kind === 'voice' && x.sender === 'character').length, 1);
   assert.ok(messages.some((x) => x.kind === 'text' && x.text === 'A record I found yesterday.'));
 
-  // A recording with no words in it costs nothing and does not block the chat.
+  // A recording with no words in it does not block the chat; it costs energy, a failed listen does not.
+  const energy = () => c.db.prepare('SELECT energy FROM users').get().energy;
+  const before = energy();
   heard = null;
-  const before = (await c.call('GET', '/api/me')).body.wallet?.energy;
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE })).status, 502);
+  assert.equal(energy(), before);
+  heard = ' ';
   assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE })).status, 422);
-  assert.equal((await c.call('GET', '/api/me')).body.wallet?.energy, before);
+  assert.equal(energy(), before - 1);
+  // A long recording keeps all its words.
+  heard = 'word '.repeat(200);
+  assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: VOICE })).body.message.text.length, 999);
+  await settle();
   assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { text: 'hello' })).status, 200);
   c.close();
 });
