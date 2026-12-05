@@ -81,7 +81,7 @@ async function picture(characterId, description) {
   const prompt =
     `${description} A candid phone snapshot sent in a chat by ${first}, ${c.role.toLowerCase()}. ` +
     `${first} is the person in the reference picture (${APPEARANCE[characterId]}): wherever ${first} appears, keep exactly the same face, hair, skin tone and build, ` +
-    `and the same painted style. If the picture described does not show ${first}, leave people out. ` +
+    `and the same painted style. If the picture described does not show ${first}, do not add ${first} to it. ` +
     'Warm, painterly illustration with natural light. No text, captions, watermarks or borders.';
   try {
     const form = new FormData();
