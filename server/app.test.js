@@ -243,6 +243,8 @@ test('with a model the reply is written from the picture and can carry a generat
   await settle();
   assert.equal(seen[1].opts.mayPhoto, false);
   assert.equal(seen[1].history.at(-1).image, null);
+  // The picture sent earlier is still shown, so a follow-up about it can be answered.
+  assert.equal(seen[1].history.find((h) => h.sender === 'user' && h.image)?.image, PIXEL);
   // Asking skips the gap, but not the daily cap.
   for (let i = 0; i < RULES.userPicturesPerDay + 1; i += 1) {
     c.db.prepare('UPDATE users SET energy = 20').run();

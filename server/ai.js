@@ -35,7 +35,7 @@ async function reply(characterId, history, { levelName, userName, mayPhoto }) {
     `You are ${c.name}, ${c.age}, ${c.role}. ${c.bio} Interests: ${c.interests.join(', ')}. ` +
     `You are texting ${userName || 'someone'}, who you matched with; your relationship is "${levelName}". ` +
     'Reply in character in one to three short sentences. No emojis, no stage directions, never mention being an AI. ' +
-    'When they send a picture, react to what is actually in it. ' +
+    'You can see every picture they send: react to what is actually in it (objects, place, clothes, mood), and never say you cannot see it or cannot tell. ' +
     (mayPhoto
       ? 'You can send a picture of your own: do it when they ask for one, or occasionally when showing something beats describing it. '
       : 'Do not send a picture this time. ') +
