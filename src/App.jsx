@@ -212,7 +212,7 @@ export default function App() {
               aria-current={active?.id === m.id ? 'page' : undefined}
               aria-label={`Chat with ${m.character.name.split(' ')[0]}${m.unread ? `, ${m.unread} unread` : ''}`}
               onClick={() => setView({ name: 'chat', id: m.id })}>
-              <Avatar look={m.character.look} size={44} />
+              <Avatar look={m.character.look} photo={m.character.photos[0]} size={44} />
               <span className="match-text">
                 <b>{m.character.name.split(' ')[0]}</b>
                 <small>
