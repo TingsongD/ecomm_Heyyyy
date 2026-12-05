@@ -6,7 +6,7 @@ function Postcard({ msg, cost, onUnlock }) {
   const locked = msg.meta.locked;
   return (
     <figure className={`postcard ${locked ? 'locked' : ''}`}>
-      <div className="postcard-art"><Scene name={msg.meta.scene} /></div>
+      <div className="postcard-art">{locked ? <div className="postcard-blank" /> : <Scene name={msg.meta.scene} />}</div>
       {locked ? (
         <button className="btn primary unlock" onClick={onUnlock}><Icon.lock /> Unlock photo · {cost} gems</button>
       ) : (
@@ -180,7 +180,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
                 disabled={noEnergy}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (text.trim()) send({ text }); }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (text.trim()) send({ text }); }
                 }}
                 autoFocus
               />

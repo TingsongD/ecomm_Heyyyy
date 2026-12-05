@@ -100,3 +100,20 @@ test('rudeness ends a chat and gems rekindle it', async () => {
     assert.equal((await call('POST', `/api/chat/${match.id}/rekindle`)).body.match.ended, false);
   } finally { close(); }
 });
+
+test('starting over while a reply is pending does not crash, and "boring day" is not rude', async () => {
+  assert.notEqual(detectIntent('I had a boring day'), 'rude');
+  assert.equal(detectIntent('you are boring'), 'rude');
+  const t = await client();
+  try {
+    await t.call('POST', '/api/onboarding', { name: 'Sam', interests: [] });
+    const deck = (await t.call('GET', '/api/deck')).body.deck;
+    const match = (await t.call('POST', '/api/swipe', { characterId: deck[0].id, like: true })).body.match;
+    await settle();
+    assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'hello there' })).status, 200);
+    assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'again' })).status, 409);
+    assert.equal((await t.call('POST', '/api/reset')).status, 200);
+    await settle();
+    assert.equal((await t.call('GET', '/api/me')).body.me.onboarded, false);
+  } finally { t.close(); }
+});

@@ -66,7 +66,8 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
       id = crypto.randomBytes(16).toString('hex');
       q('INSERT INTO users (id, energy, energy_at, gems, created_at) VALUES (?, ?, ?, ?, ?)').run(
         id, RULES.maxEnergy, now(), RULES.startGems, now());
-      res.setHeader('Set-Cookie', `wl_uid=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`);
+      const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
+      res.setHeader('Set-Cookie', `wl_uid=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
       user = getUser(id);
     }
     req.user = user;
@@ -154,7 +155,9 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
 
   // --- matches & chat --------------------------------------------------
   const msgView = (m) => {
-    const meta = JSON.parse(m.meta);
+    let meta = JSON.parse(m.meta);
+    // A locked postcard reveals neither its caption nor which picture it is.
+    if (m.kind === 'postcard' && meta.locked) meta = { locked: true };
     return {
       id: m.id, matchId: m.match_id, sender: m.sender, kind: m.kind, meta, at: m.created_at, seen: !!m.seen,
       text: m.kind === 'postcard' && meta.locked ? '' : m.text,
@@ -200,7 +203,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const m = ownMatch(req, res);
     if (!m) return;
     const rows = q('SELECT * FROM messages WHERE match_id = ? ORDER BY id').all(m.id);
-    res.json({ messages: rows.map(msgView), match: matchView(m), typing: typing.has(m.id) });
+    res.json({ messages: rows.map(msgView), match: matchView(m), typing: replying.has(m.id) });
   });
 
   app.post('/api/chat/:id/read', (req, res) => {
@@ -246,6 +249,8 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
   }
 
   const typing = new Set();
+  // Matches with a reply still being delivered; no new message is accepted until it finishes.
+  const replying = new Set();
   const timers = new Set();
   const later = (fn, ms) => {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms * pace);
@@ -255,15 +260,21 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
   /** Sends the character's messages one at a time with a typing indicator before each. */
   function deliver(matchId, messages, delta, leadMs = 700) {
     const match = q('SELECT * FROM matches WHERE id = ?').get(matchId);
+    if (!match) return replying.delete(matchId);
     const userId = match.user_id;
+    const exists = () => q('SELECT 1 FROM matches WHERE id = ?').get(matchId);
+    const stop = () => { typing.delete(matchId); replying.delete(matchId); };
+    replying.add(matchId);
     let i = 0;
     const step = () => {
+      if (!exists()) return stop();
       const msg = messages[i];
       const eta = typingEta(msg.text);
       typing.add(matchId);
       emit(userId, 'typing', { matchId, etaMs: eta * pace });
       later(() => {
         typing.delete(matchId);
+        if (!exists()) return stop();
         const row = insertMessage(matchId, 'character', msg.kind, msg.text, msg.meta || {});
         const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
         const systems = notes.map((n) => insertMessage(matchId, 'system', 'system', n));
@@ -273,10 +284,18 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
         });
         if (notes.length) pushWallet(userId);
         i += 1;
-        if (i < messages.length && !fresh.ended) later(step, 600);
+        if (i < messages.length && !fresh.ended) return later(step, 600);
+        if (messages.slice(i).some((x) => x.kind === 'postcard')) {
+          // The chat ended before the postcard went out, so it can be sent again later.
+          const state = JSON.parse(fresh.state);
+          state.postcardSent = false;
+          q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), matchId);
+        }
+        stop();
       }, eta);
     };
     later(() => {
+      if (!exists()) return stop();
       q("UPDATE messages SET seen = 1 WHERE match_id = ? AND sender = 'user'").run(matchId);
       emit(userId, 'read', { matchId });
       step();
@@ -287,7 +306,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const m = ownMatch(req, res);
     if (!m) return;
     if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
-    if (typing.has(m.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
+    if (replying.has(m.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
     const choiceId = Number.isInteger(req.body.choiceId) ? req.body.choiceId : null;
@@ -311,6 +330,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
         q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), lastPrompt.id);
       }
     }
+    replying.add(m.id);
     const mine = insertMessage(m.id, 'user', 'text', text);
     const plan = planReply(c.id, state, { text, choiceId });
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);

@@ -25,7 +25,7 @@ const SHARED = {
 };
 
 const PATTERNS = [
-  ['rude', /\b(shut up|stupid|idiot|hate you|boring|ugly|dumb|go away|loser)\b/i],
+  ['rude', /\b(shut up|stupid|idiot|hate you|you('re| are) (so )?boring|ugly|dumb|go away|loser)\b/i],
   ['bye', /\b(bye|goodnight|good night|gtg|see you|talk later|gotta go)\b/i],
   ['thanks', /\b(thanks|thank you|thx)\b/i],
   ['sad', /\b(sad|lonely|awful|terrible|bad day|rough day|exhausted|depress|anxious|cried|crying|miserable)\b/i],
@@ -97,7 +97,7 @@ export function planReply(characterId, state, { text, choiceId }) {
 
   // Beats layered on top of the direct reply.
   const n = state.userCount;
-  if (n === 4 && !state.postcardSent) {
+  if (n >= 4 && !state.postcardSent && delta >= 0) {
     state.postcardSent = true;
     out.push({ kind: 'postcard', text: c.postcard.caption, meta: { scene: c.postcard.scene, locked: true } });
   } else if (n % 3 === 0 && state.promptIdx < c.prompts.length && delta >= 0) {
