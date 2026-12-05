@@ -301,9 +301,9 @@ export const Icon = {
   cards: (p) => <svg viewBox="0 0 24 24" width="18" height="18" {...p}><path d="M7 3h13v15H7zM4 6v15h13" fill="none" stroke="currentColor" strokeWidth="2" /></svg>,
   logo: (p) => (
     <svg viewBox="0 0 512 512" width="28" height="28" {...p}>
-      <rect width="512" height="512" rx="112" fill="#1f1b2d" />
-      <path d="M72 256c46-120 92-120 138 0s92 120 138 0 46-60 92-60" fill="none" stroke="#f26b4a" strokeWidth="44" strokeLinecap="round" />
-      <circle cx="440" cy="196" r="30" fill="#ffd166" />
+      <rect width="512" height="512" rx="112" fill="#2b2024" />
+      <path d="M72 256c46-120 92-120 138 0s92 120 138 0 46-60 92-60" fill="none" stroke="#c2a06a" strokeWidth="44" strokeLinecap="round" />
+      <circle cx="440" cy="196" r="30" fill="#f8f4ee" />
     </svg>
   ),
 };
