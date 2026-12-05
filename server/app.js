@@ -235,11 +235,11 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const notes = [];
     let ended = m.ended;
     if (after.level > before.level) {
-      const state = JSON.parse(m.state);
-      state.rewarded ||= 0;
-      if (after.level > state.rewarded) {
-        state.rewarded = after.level;
-        q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), matchId);
+      // Kept per user, not per match, so starting over does not pay the same level twice.
+      const paid = q('SELECT level FROM rewards WHERE user_id = ? AND character_id = ?').get(m.user_id, m.character_id);
+      const rewarded = Math.max(paid?.level || 0, JSON.parse(m.state).rewarded || 0);
+      if (after.level > rewarded) {
+        q('INSERT OR REPLACE INTO rewards (user_id, character_id, level) VALUES (?, ?, ?)').run(m.user_id, m.character_id, after.level);
         q('UPDATE users SET gems = gems + ? WHERE id = ?').run(RULES.levelUpGems, m.user_id);
         notes.push(`You and ${first} are now ${after.name}. +${RULES.levelUpGems} gems.`);
       } else notes.push(`You and ${first} are ${after.name} again.`);
