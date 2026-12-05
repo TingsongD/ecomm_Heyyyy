@@ -5,8 +5,8 @@ import { createApp, RULES } from './app.js';
 import { planReply, detectIntent } from './engine.js';
 import { CHARACTERS, levelFor } from './characters.js';
 
-async function client() {
-  const app = createApp(openDb(':memory:'), { pace: 0 });
+async function client(pace = 0) {
+  const app = createApp(openDb(':memory:'), { pace });
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
@@ -106,12 +106,13 @@ test('starting over while a reply is pending does not crash, and "boring day" is
   assert.equal(detectIntent('you are boring'), 'rude');
   assert.equal(detectIntent('you’re boring'), 'rude');
   assert.equal(detectIntent('you are really boring'), 'rude');
-  const t = await client();
+  // Paced, so the first reply is still pending when the second send arrives.
+  const t = await client(0.2);
   try {
     await t.call('POST', '/api/onboarding', { name: 'Sam', interests: [] });
     const deck = (await t.call('GET', '/api/deck')).body.deck;
     const match = (await t.call('POST', '/api/swipe', { characterId: deck[0].id, like: true })).body.match;
-    await settle();
+    while ((await t.call('GET', '/api/matches')).body.matches[0].replying) await settle();
     assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'hello there' })).status, 200);
     assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'again' })).status, 409);
     assert.equal((await t.call('POST', '/api/reset')).status, 200);
