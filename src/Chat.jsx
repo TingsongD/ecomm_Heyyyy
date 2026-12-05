@@ -57,6 +57,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
   const queueKey = `wl-queued-${match.id}`;
   const [queued, setQueued] = useState(() => sessionStorage.getItem(queueKey));
   const boxRef = useRef(null);
+  const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
   const [date, setDate] = useState(null);
@@ -100,7 +101,10 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, typing]);
 
   const send = async (payload) => {
-    if (busy) return;
+    if (busy) {
+      if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
+      return;
+    }
     if (typing) {
       // Held until the reply lands, then sent.
       if (payload.text && queued == null) { setQueued(payload.text); setText(''); }
@@ -111,13 +115,17 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
       const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId });
       setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
       onWallet(d.wallet);
-      if (payload.text === text) setText('');
+      if (payload.queued) setQueued(null);
+      else if (payload.text === text) setText('');
     } catch (e) {
-      if (payload.queued && e.message.startsWith('Wait for the reply')) {
-        // The reply has more parts on the way: hold the message and try again after them.
-        setTimeout(() => setQueued((q) => q ?? payload.text), 1200);
+      const waiting = e.message.startsWith('Wait for the reply');
+      if (payload.queued && (waiting || text)) {
+        // Stays queued (and stored) until it goes through: more reply parts are coming, or the box holds a newer draft.
+        setTimeout(() => setRetry((n) => n + 1), waiting ? 1200 : 5000);
+        if (!waiting) notify(e.message);
       } else {
-        if (payload.text) setText((t) => (t && t !== payload.text ? `${payload.text}\n${t}` : payload.text));
+        if (payload.queued) setQueued(null);
+        if (payload.text) setText(payload.text);
         notify(e.message);
       }
     }
@@ -127,9 +135,8 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
 
   useEffect(() => {
     if (typing || busy || queued == null) return;
-    setQueued(null);
     send({ text: queued, queued: true });
-  }, [typing, busy, queued]);
+  }, [typing, queued, retry]);
   useEffect(() => {
     if (queued == null) sessionStorage.removeItem(queueKey); else sessionStorage.setItem(queueKey, queued);
   }, [queued, queueKey]);
