@@ -114,6 +114,13 @@ test('starting over while a reply is pending does not crash, and "boring day" is
     assert.equal((await t.call('POST', `/api/chat/${match.id}/send`, { text: 'again' })).status, 409);
     assert.equal((await t.call('POST', '/api/reset')).status, 200);
     await settle();
-    assert.equal((await t.call('GET', '/api/me')).body.me.onboarded, false);
+    assert.equal((await t.call('GET', '/api/me')).body.me.onboarded, true);
+    assert.equal((await t.call('GET', '/api/matches')).body.matches.length, 0);
+    const again = (await t.call('GET', '/api/deck')).body;
+    assert.equal(again.deck.length, CHARACTERS.length);
+    await t.call('POST', '/api/swipe', { characterId: again.deck[0].id, like: false });
+    assert.equal((await t.call('GET', '/api/deck')).body.passed, 1);
+    assert.equal((await t.call('POST', '/api/swipe/undo', { characterId: again.deck[0].id })).status, 200);
+    assert.equal((await t.call('GET', '/api/deck')).body.deck.length, CHARACTERS.length);
   } finally { t.close(); }
 });

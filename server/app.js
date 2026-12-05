@@ -98,8 +98,7 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     for (const id of ids) q('DELETE FROM messages WHERE match_id = ?').run(id);
     q('DELETE FROM matches WHERE user_id = ?').run(req.user.id);
     q('DELETE FROM swipes WHERE user_id = ?').run(req.user.id);
-    q('DELETE FROM users WHERE id = ?').run(req.user.id);
-    res.setHeader('Set-Cookie', 'wl_uid=; Path=/; Max-Age=0');
+    // The name, interests and wallet stay, so starting over cannot be used to farm gems.
     res.json({ ok: true });
   });
 
@@ -132,7 +131,14 @@ export function createApp(db, { pace = 1, staticDir } = {}) {
     const deck = CHARACTERS.filter((c) => !swiped.has(c.id))
       .map((c) => ({ ...publicCharacter(c), shared: c.interests.filter((i) => mine.includes(i)) }))
       .sort((a, b) => b.shared.length - a.shared.length);
-    res.json({ deck, passed: [...swiped].length });
+    const passed = q('SELECT COUNT(*) AS n FROM swipes WHERE user_id = ? AND liked = 0').get(req.user.id).n;
+    res.json({ deck, passed });
+  });
+
+  app.post('/api/swipe/undo', (req, res) => {
+    const r = q('DELETE FROM swipes WHERE user_id = ? AND character_id = ? AND liked = 0').run(req.user.id, String(req.body.characterId));
+    if (!r.changes) return res.status(409).json({ error: 'Nothing to undo.' });
+    res.json({ ok: true });
   });
 
   app.post('/api/deck/reshuffle', (req, res) => {
