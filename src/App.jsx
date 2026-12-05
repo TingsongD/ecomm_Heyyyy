@@ -3,12 +3,29 @@ import { api } from './api.js';
 import { Avatar, Icon } from './Art.jsx';
 import Discover from './Discover.jsx';
 import Chat from './Chat.jsx';
+import Dialog from './Dialog.jsx';
+
+/** The screen lives in the address (#/discover, #/chat/12, #/chat/12/profile) so reload, Back and Forward keep it. */
+function readView() {
+  const [, name, id, sub] = window.location.hash.split('/');
+  if (name === 'chat' && Number(id)) return { name: 'chat', id: Number(id), sub: sub || null };
+  return { name: name === 'discover' ? 'discover' : '' };
+}
+const hashFor = (v) => (v.name === 'chat' ? `#/chat/${v.id}${v.sub ? `/${v.sub}` : ''}` : '#/discover');
+
+function useStored(key, initial) {
+  const [value, setValue] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(key)) ?? initial; } catch { return initial; }
+  });
+  useEffect(() => { sessionStorage.setItem(key, JSON.stringify(value)); }, [key, value]);
+  return [value, setValue];
+}
 
 const SESSION_URL = 'https://app.devin.ai/sessions/4f670b0603da46e4ac4b307fe1ed5c4e';
 
 function Onboarding({ interests, onDone }) {
-  const [name, setName] = useState('');
-  const [picked, setPicked] = useState([]);
+  const [name, setName] = useStored('wl-name', '');
+  const [picked, setPicked] = useStored('wl-interests', []);
   const [error, setError] = useState('');
   const toggle = (i) => setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i]));
   const submit = async (e) => {
@@ -85,12 +102,27 @@ export default function App() {
   const [boot, setBoot] = useState(null);
   const [me, setMe] = useState(null);
   const [matches, setMatches] = useState([]);
-  const [view, setView] = useState({ name: 'discover' });
+  const [view, setViewState] = useState(readView);
+  const [menu, setMenu] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [typing, setTyping] = useState({});
   const [toast, setToast] = useState('');
   const chatRef = useRef(null);
   const viewRef = useRef(view);
   viewRef.current = view;
+
+  // `replace` swaps the current history entry (closing a panel); otherwise Back returns to the previous screen.
+  const setView = useCallback((v, replace = false) => {
+    if (hashFor(v) !== window.location.hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', hashFor(v));
+    setViewState(v);
+    setMenu(false);
+  }, []);
+  useEffect(() => {
+    const sync = () => { setViewState(readView()); setMenu(false); };
+    window.addEventListener('popstate', sync);
+    window.addEventListener('hashchange', sync);
+    return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync); };
+  }, []);
 
   const notify = useCallback((msg) => {
     setToast(msg);
@@ -114,7 +146,9 @@ export default function App() {
       setMatches(d.matches);
       // A reply that was on its way before a reload still shows as typing.
       setTyping(Object.fromEntries(d.matches.filter((m) => m.replying).map((m) => [m.id, true])));
-      if (d.matches.length) setView({ name: 'chat', id: d.matches[0].id });
+      const at = readView();
+      const known = at.name === 'discover' || (at.name === 'chat' && d.matches.some((m) => m.id === at.id));
+      if (!known) setView(d.matches.length ? { name: 'chat', id: d.matches[0].id } : { name: 'discover' }, true);
     });
   }, []);
 
@@ -149,10 +183,11 @@ export default function App() {
 
   const active = view.name === 'chat' ? matches.find((m) => m.id === view.id) : null;
   const reset = async () => {
-    if (!window.confirm('Start over? This clears your matches and chats. Your name, energy and gems stay.')) return;
     await api('/reset', {});
+    window.location.hash = '#/discover';
     window.location.reload();
   };
+  const w = me.wallet;
 
   return (
     <div className="shell">
@@ -165,7 +200,12 @@ export default function App() {
         <nav className="match-list" aria-label="Chats">
           {matches.length === 0 && <p className="side-empty">Like someone in Discover and they will write to you here.</p>}
           {matches.map((m) => (
-            <button key={m.id} className={`match ${active?.id === m.id ? 'on' : ''}`} onClick={() => setView({ name: 'chat', id: m.id })}>
+            <button
+              key={m.id}
+              className={`match ${active?.id === m.id ? 'on' : ''}`}
+              aria-current={active?.id === m.id ? 'page' : undefined}
+              aria-label={`Chat with ${m.character.name.split(' ')[0]}${m.unread ? `, ${m.unread} unread` : ''}`}
+              onClick={() => setView({ name: 'chat', id: m.id })}>
               <Avatar look={m.character.look} size={44} />
               <span className="match-text">
                 <b>{m.character.name.split(' ')[0]}</b>
@@ -175,16 +215,27 @@ export default function App() {
                     : 'New match'}
                 </small>
               </span>
-              {m.unread > 0 && <span className="unread" aria-label={`${m.unread} unread`}>{m.unread}</span>}
+              {m.unread > 0 && <span className="unread">{m.unread}</span>}
             </button>
           ))}
         </nav>
-        <Wallet wallet={me.wallet} rules={boot.rules} onWallet={setWallet} notify={notify} />
-        <footer className="side-foot">
-          <span>Hi, {me.name}</span>
-          <button className="link" onClick={reset}>Start over</button>
-          <a className="link" href={SESSION_URL} target="_blank" rel="noreferrer">Request changes</a>
-        </footer>
+        <button
+          className="more-toggle"
+          aria-expanded={menu}
+          aria-label={`Energy ${w.energy} of ${w.maxEnergy}, ${w.gems} gems. ${menu ? 'Close' : 'Open'} menu`}
+          onClick={() => setMenu((o) => !o)}
+        >
+          <span className="stat energy"><Icon.bolt /> {w.energy}</span>
+          <span className="stat gems"><Icon.gem /> {w.gems}</span>
+        </button>
+        <div className={`side-more ${menu ? 'open' : ''}`}>
+          <Wallet wallet={w} rules={boot.rules} onWallet={setWallet} notify={notify} />
+          <footer className="side-foot">
+            <span>Hi, {me.name}</span>
+            <button className="link" onClick={() => { setMenu(false); setConfirming(true); }}>Start over</button>
+            <a className="link" href={SESSION_URL} target="_blank" rel="noreferrer">Request changes</a>
+          </footer>
+        </div>
       </aside>
 
       {active ? (
@@ -192,6 +243,8 @@ export default function App() {
           key={active.id}
           ref={chatRef}
           match={active}
+          sub={view.sub}
+          onSub={(sub) => setView({ name: 'chat', id: active.id, sub }, !sub)}
           typing={!!typing[active.id]}
           wallet={me.wallet}
           rules={boot.rules}
@@ -209,6 +262,16 @@ export default function App() {
             if (open) setView({ name: 'chat', id: match.id });
           }}
         />
+      )}
+      {confirming && (
+        <Dialog label="Start over" className="match-modal" onClose={() => setConfirming(false)}>
+          <h2>Start over?</h2>
+          <p className="muted">This clears your matches and chats. Your name, energy and gems stay.</p>
+          <div className="row">
+            <button className="btn" data-autofocus onClick={() => setConfirming(false)}>Keep everything</button>
+            <button className="btn primary" onClick={reset}>Start over</button>
+          </div>
+        </Dialog>
       )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>

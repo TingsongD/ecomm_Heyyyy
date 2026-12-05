@@ -1,5 +1,6 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { api } from './api.js';
+import Dialog from './Dialog.jsx';
 import { Avatar, Icon, Scene } from './Art.jsx';
 
 function Postcard({ msg, cost, onUnlock }) {
@@ -16,11 +17,30 @@ function Postcard({ msg, cost, onUnlock }) {
   );
 }
 
+function NoEnergy({ wallet, rules, onWallet, notify }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const left = Math.max(0, (wallet.nextEnergyAt || Date.now()) - Date.now());
+  const mmss = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
+  const refill = () => api('/energy/refill', {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
+  return (
+    <div className="no-energy" role="status">
+      <Icon.bolt />
+      <p><b>You’re out of energy.</b> The next message is free in {mmss}.</p>
+      <button type="button" className="btn primary small" disabled={wallet.gems < rules.refillCost} onClick={refill}>
+        Refill now · {rules.refillCost} gems
+      </button>
+    </div>
+  );
+}
+
 function DateModal({ match, date, onChoose, onClose }) {
   const first = match.character.name.split(' ')[0];
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label={date.title}>
-      <div className="modal date-modal">
+    <Dialog label={date.title} className="date-modal" onClose={onClose}>
         <header>
           <p className="eyebrow">A date with {first}</p>
           <h2>{date.title}</h2>
@@ -32,7 +52,7 @@ function DateModal({ match, date, onChoose, onClose }) {
             <p className="muted">
               {date.gained ? `That went well. Your relationship grew by ${date.gained}.` : 'Just as good the second time.'}
             </p>
-            <button className="btn primary" autoFocus onClick={onClose}>Back to chat</button>
+            <button className="btn primary" data-autofocus onClick={onClose}>Back to chat</button>
           </>
         ) : (
           <>
@@ -45,12 +65,11 @@ function DateModal({ match, date, onChoose, onClose }) {
             <button className="link" onClick={onClose}>Pause and finish later</button>
           </>
         )}
-      </div>
-    </div>
+    </Dialog>
   );
 }
 
-const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
+const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
   const [messages, setMessages] = useState([]);
   const draftKey = `wl-draft-${match.id}`;
   const [text, setText] = useState(() => sessionStorage.getItem(draftKey) || '');
@@ -59,7 +78,8 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
   const [date, setDate] = useState(null);
-  const [panel, setPanel] = useState(false);
+  const panel = sub === 'profile';
+  const setPanel = (open) => onSub(open ? 'profile' : null);
   const endRef = useRef(null);
   const c = match.character;
   const first = c.name.split(' ')[0];
@@ -130,8 +150,21 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
     .catch((e) => notify(e.message));
 
   const startDate = () => api(`/date/${match.id}/start`, {})
-    .then((d) => { setDate(d.date); onWallet(d.wallet); })
-    .catch((e) => notify(e.message));
+    .then((d) => { setDate(d.date); onWallet(d.wallet); onSub('date'); })
+    .catch((e) => { notify(e.message); if (sub === 'date') onSub(null); });
+  const closeDate = () => { setDate(null); onSub(null); load(); };
+  // The address says a date is open (reload, Back or Forward): pick it up where it was, or drop it.
+  useEffect(() => {
+    if (sub !== 'date') { setDate(null); return; }
+    if (date) return;
+    if (match.date.active) startDate(); else onSub(null);
+  }, [sub]);
+  useEffect(() => {
+    if (!panel) return undefined;
+    const key = (e) => { if (e.key === 'Escape') setPanel(false); };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [panel]);
   const chooseDate = (choiceId) => api(`/date/${match.id}/choose`, { choiceId })
     .then((d) => { setDate(d.date); add(d.messages); onMatch({ ...d.match, unread: 0 }); onWallet(d.wallet); })
     .catch((e) => notify(e.message));
@@ -157,7 +190,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
             <p className="muted">{typing ? 'typing…' : c.role}</p>
           </div>
           <span className="level-pill">{lvl.name}</span>
-          <button className="btn small panel-toggle" onClick={() => setPanel((p) => !p)}>{panel ? 'Close' : 'Profile'}</button>
+          <button className="btn small panel-toggle" aria-expanded={panel} onClick={() => setPanel(!panel)}>{panel ? 'Close' : 'Profile'}</button>
         </header>
 
         <div className="messages" aria-live="polite">
@@ -195,13 +228,14 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
                 ))}
               </div>
             )}
+            {noEnergy && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
             <div className="composer-row">
               <textarea
                 ref={boxRef}
                 rows={1}
                 value={text}
                 maxLength={500}
-                placeholder={noEnergy ? 'Out of energy. It refills over time, or refill with gems.' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
+                placeholder={noEnergy ? 'Out of energy' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
                 disabled={noEnergy}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
@@ -215,7 +249,8 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
         )}
       </section>
 
-      <aside className="profile">
+      <aside className="profile" aria-label={`${first}'s profile`}>
+        <button className="btn small profile-close" onClick={() => setPanel(false)}>Close</button>
         <Avatar look={c.look} size={112} />
         <h2>{c.name}, {c.age}</h2>
         <p className="muted">{c.role}</p>
@@ -239,7 +274,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
           <h3>{match.date.title}</h3>
           {match.date.unlocked ? (
             <button className="btn primary" disabled={match.ended} onClick={startDate}>
-              {match.date.active ? 'Continue date' : match.date.completed ? `Replay · ${rules.dateEnergy} energy` : `Go · ${rules.dateEnergy} energy`}
+              {match.date.active ? 'Continue date' : match.date.completed ? `Replay · ${rules.dateEnergy} energy, no points` : `Go · ${rules.dateEnergy} energy`}
             </button>
           ) : (
             <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[rules.dateMinLevel].name}.</p>
@@ -251,7 +286,7 @@ const Chat = forwardRef(function Chat({ match, typing, wallet, rules, levels, on
         <div className="chips">{c.interests.map((i) => <span key={i} className="chip static">{i}</span>)}</div>
       </aside>
 
-      {date && <DateModal match={match} date={date} onChoose={chooseDate} onClose={() => setDate(null)} />}
+      {date && <DateModal match={match} date={date} onChoose={chooseDate} onClose={closeDate} />}
     </main>
   );
 });
