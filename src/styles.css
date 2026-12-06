@@ -337,6 +337,7 @@ h3 { font-size: 17px; line-height: 1.2; }
 .btn.big:hover:not(:disabled) { background: #000; }
 .chip { border: 0; background: var(--soft); padding: 9px 16px; font-size: 15px; font-weight: 500; transition: scale .2s var(--spring), background-color .2s ease; }
 button.chip:hover { scale: 1.06; }
+button.chip:active { scale: .94; }
 .chip.on { background: var(--accent); color: var(--accent-fg); }
 .bar { height: 8px; background: var(--soft); }
 
@@ -380,6 +381,7 @@ button.chip:hover { scale: 1.06; }
 .page-head h1 { font-size: 52px; }
 .card { border: 0; border-radius: 28px; box-shadow: 0 18px 50px rgba(32, 32, 32, .16); transition: transform .35s var(--spring), opacity .26s ease; animation: card-in .45s var(--spring); }
 .card.behind { animation: none; transform: scale(.9) translate(34px, 0) rotate(4deg); opacity: .85; }
+.discover { overflow-x: clip; }
 @keyframes card-in { from { scale: .9; translate: 34px 0; rotate: 4deg; } }
 .card-info { background: linear-gradient(transparent, rgba(0, 0, 0, .72) 60%); padding: 60px 24px 22px; }
 .card-info h2 { font-size: 34px; font-weight: 600; }
@@ -481,6 +483,7 @@ button.chip:hover { scale: 1.06; }
   .card-info { padding: 40px 18px 14px; }
   .card-info h2 { font-size: 28px; }
   .round { width: 58px; height: 58px; }
+  .card.behind { transform: scale(.93) translate(12px, 0) rotate(3deg); }
   .round.like { width: 70px; height: 70px; }
   .system.level { font-size: 17px; padding: 12px 20px; }
   .level-pill { padding: 4px 10px; }
