@@ -65,29 +65,41 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   }
 
   // --- sign-in -----------------------------------------------------------
-  const token = () => crypto.createHmac('sha256', password).update('wavelength-admin').digest('hex');
+  const SESSION_MS = 12 * 60 * 60 * 1000;
+  const sessions = new Map(); // token -> expiry; signing out or a restart ends them
   const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const cookieToken = (req) => /(?:^|;\s*)wl_admin=([a-f0-9]{64})/.exec(req.headers.cookie || '')?.[1];
   const signedIn = (req) => {
-    const c = /(?:^|;\s*)wl_admin=([a-f0-9]{64})/.exec(req.headers.cookie || '');
-    return !!password && !!c && same(c[1], token());
+    const t = cookieToken(req);
+    if (!password || !t || !sessions.has(t)) return false;
+    if (sessions.get(t) > Date.now()) return true;
+    sessions.delete(t);
+    return false;
   };
-  let attempts = [];
+  // Failed sign-ins are counted per caller, so one caller cannot lock the others out.
+  const attempts = new Map();
+  const caller = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
 
   app.get('/admin-api/session', (req, res) => res.json({ enabled: !!password, signedIn: signedIn(req) }));
   app.post('/admin-api/login', (req, res) => {
     if (!password) return res.status(503).json({ error: 'The admin dashboard is switched off: no admin password is set.' });
-    attempts = attempts.filter((t) => t > Date.now() - 10 * 60 * 1000);
-    if (attempts.length >= 10) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
+    const since = Date.now() - 10 * 60 * 1000;
+    for (const [k, v] of attempts) if (!v.some((t) => t > since)) attempts.delete(k);
+    const mine = (attempts.get(caller(req)) || []).filter((t) => t > since);
+    if (mine.length >= 10) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
     const given = crypto.createHash('sha256').update(String(req.body?.password || '')).digest('hex');
     if (!same(given, crypto.createHash('sha256').update(password).digest('hex'))) {
-      attempts.push(Date.now());
+      attempts.set(caller(req), [...mine, Date.now()]);
       return res.status(401).json({ error: 'That password is not right.' });
     }
     const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
-    res.setHeader('Set-Cookie', `wl_admin=${token()}; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict${https ? '; Secure' : ''}`);
+    const token = crypto.randomBytes(32).toString('hex');
+    sessions.set(token, Date.now() + SESSION_MS);
+    res.setHeader('Set-Cookie', `wl_admin=${token}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Strict${https ? '; Secure' : ''}`);
     res.json({ ok: true });
   });
   app.post('/admin-api/logout', (req, res) => {
+    sessions.delete(cookieToken(req));
     res.setHeader('Set-Cookie', 'wl_admin=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
     res.json({ ok: true });
   });
@@ -174,7 +186,8 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   app.delete('/admin-api/users/:id', (req, res) => {
     const id = req.params.id;
     q('DELETE FROM messages WHERE match_id IN (SELECT id FROM matches WHERE user_id = ?)').run(id);
-    for (const t of ['matches', 'swipes', 'rewards', 'media', 'picture_log', 'offer_grants']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+    // Offers and pictures they already had still count against the caps.
+    for (const t of ['matches', 'swipes', 'rewards', 'media']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
     q('DELETE FROM users WHERE id = ?').run(id);
     res.json({ ok: true });
   });

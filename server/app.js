@@ -264,11 +264,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   // Generated pictures are paid for by whoever runs the app, so they are capped whatever a player asks for.
   const capEnv = Number.parseInt(process.env.PICTURES_PER_DAY ?? '', 10);
   // 0 switches generated pictures off.
-  const pictureCap = capEnv >= 0 ? capEnv : RULES.picturesPerDay;
+  const pictureCap = () => (capEnv >= 0 ? capEnv : RULES.picturesPerDay);
   function takePicture(userId) {
     const since = now() - 86400000;
     q('DELETE FROM picture_log WHERE at < ?').run(since);
-    if (q('SELECT COUNT(*) AS n FROM picture_log').get().n >= pictureCap) return false;
+    if (q('SELECT COUNT(*) AS n FROM picture_log').get().n >= pictureCap()) return false;
     if (q('SELECT COUNT(*) AS n FROM picture_log WHERE user_id = ?').get(userId).n >= RULES.userPicturesPerDay) return false;
     q('INSERT INTO picture_log (user_id, at) VALUES (?, ?)').run(userId, now());
     return true;
@@ -348,7 +348,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       typing.add(matchId);
       emit(userId, 'typing', { matchId, etaMs: eta * pace });
       // A generated picture takes as long as the model does; if it fails, the message is skipped.
-      const ready = msg.make ? msg.make().catch(() => null) : null;
+      // The model can be switched off while a reply is queued; that counts as a failure too.
+      const ready = msg.make ? Promise.resolve().then(msg.make).catch(() => null) : null;
       const land = (made) => {
         typing.delete(matchId);
         if (!exists()) return stop();
