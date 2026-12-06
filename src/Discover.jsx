@@ -87,7 +87,7 @@ export default function Discover({ interests, onMatched, notify }) {
               </div>
             )}
             <article
-              className={`card ${drag.active ? 'dragging' : ''}`}
+              className={`card ${drag.active && !leaving ? 'dragging' : ''}`}
               style={{ transform: `translateX(${x}px) rotate(${x / 28}deg)`, opacity: leaving ? 0 : 1 }}
               {...pointer}
             >
