@@ -327,16 +327,16 @@ h1, h2, h3 { font-weight: 600; letter-spacing: .005em; line-height: 1.05; }
 h3 { font-size: 17px; line-height: 1.2; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; box-shadow: 0 0 0 4px var(--accent); }
 .eyebrow { color: var(--ink); font-family: var(--display); font-weight: 600; letter-spacing: .1em; font-size: 12.5px; }
-.btn { min-height: 44px; padding: 10px 22px; border-radius: 24px; border: 0; background: var(--soft); font-family: var(--display); font-weight: 500; font-size: 16px; letter-spacing: .01em; transition: transform .2s var(--spring), background-color .2s ease, opacity .2s ease; }
-.btn:hover:not(:disabled) { transform: scale(1.04); }
-.btn:active:not(:disabled) { transform: scale(.96); }
+.btn { min-height: 44px; padding: 10px 22px; border-radius: 24px; border: 0; background: var(--soft); font-family: var(--display); font-weight: 500; font-size: 16px; letter-spacing: .01em; transition: scale .2s var(--spring), background-color .2s ease, opacity .2s ease; }
+.btn:hover:not(:disabled) { scale: 1.04; }
+.btn:active:not(:disabled) { scale: .96; }
 .btn.primary { background: var(--accent); color: var(--accent-fg); }
 .btn.primary:hover:not(:disabled) { background: var(--sun); }
 .btn.small { min-height: 36px; padding: 6px 16px; font-size: 14px; border-radius: 20px; }
 .btn.big { min-height: 56px; font-size: 18px; border-radius: 28px; background: var(--ink); color: #fff; margin-top: 12px; }
 .btn.big:hover:not(:disabled) { background: #000; }
-.chip { border: 0; background: var(--soft); padding: 9px 16px; font-size: 15px; font-weight: 500; transition: transform .2s var(--spring), background-color .2s ease; }
-button.chip:hover { transform: scale(1.06); }
+.chip { border: 0; background: var(--soft); padding: 9px 16px; font-size: 15px; font-weight: 500; transition: scale .2s var(--spring), background-color .2s ease; }
+button.chip:hover { scale: 1.06; }
 .chip.on { background: var(--accent); color: var(--accent-fg); }
 .bar { height: 8px; background: var(--soft); }
 
@@ -359,9 +359,9 @@ button.chip:hover { transform: scale(1.06); }
 @keyframes word { from { opacity: 0; transform: translateY(.6em) rotate(3deg); } to { opacity: 1; transform: none; } }
 
 .side { background: var(--sun); color: var(--ink); }
-.nav { background: rgba(255, 255, 255, .8); border: 0; border-radius: 16px; font-family: var(--display); font-weight: 500; font-size: 17px; letter-spacing: .3px; transition: transform .2s var(--spring), background-color .2s ease; }
+.nav { background: rgba(255, 255, 255, .8); border: 0; border-radius: 16px; font-family: var(--display); font-weight: 500; font-size: 17px; letter-spacing: .3px; transition: scale .2s var(--spring), background-color .2s ease; }
 .nav.on, .nav:hover { background: #fff; }
-.nav:hover { transform: scale(1.02); }
+.nav:hover { scale: 1.02; }
 .side-h { font-family: var(--display); font-weight: 600; opacity: .75; }
 .side-empty { opacity: .8; }
 .match { border-radius: 16px; transition: background-color .2s ease; }
@@ -378,20 +378,20 @@ button.chip:hover { transform: scale(1.06); }
 .side-foot span { opacity: .85; }
 
 .page-head h1 { font-size: 52px; }
-.card { border: 0; border-radius: 28px; box-shadow: 0 18px 50px rgba(32, 32, 32, .16); transition: transform .35s var(--spring), opacity .26s ease; animation: card-in .45s var(--spring) both; }
+.card { border: 0; border-radius: 28px; box-shadow: 0 18px 50px rgba(32, 32, 32, .16); transition: transform .35s var(--spring), opacity .26s ease; animation: card-in .45s var(--spring); }
 .card.behind { animation: none; transform: scale(.9) translate(34px, 0) rotate(4deg); opacity: .85; }
-@keyframes card-in { from { transform: scale(.9) translate(34px, 0) rotate(4deg); } to { transform: none; } }
+@keyframes card-in { from { scale: .9; translate: 34px 0; rotate: 4deg; } }
 .card-info { background: linear-gradient(transparent, rgba(0, 0, 0, .72) 60%); padding: 60px 24px 22px; }
 .card-info h2 { font-size: 34px; font-weight: 600; }
 .card-info p { font-size: 17px; opacity: .95; }
 .stamp { border: 0; border-radius: 16px; background: var(--accent); color: var(--ink) !important; font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: .02em; text-transform: none; padding: 8px 18px; animation: pop .25s var(--spring); }
 .stamp.pass { background: #fff; }
-.round { width: 68px; height: 68px; border: 0; background: var(--soft); transition: transform .25s var(--spring), background-color .2s ease; }
+.round { width: 68px; height: 68px; border: 0; background: var(--soft); transition: scale .25s var(--spring), background-color .2s ease; }
 .round.pass { color: var(--ink); }
 .round.like { width: 84px; height: 84px; background: var(--accent); color: var(--ink); }
 .round.like svg { width: 32px; height: 32px; }
-.round:hover { transform: scale(1.12); }
-.round:active { transform: scale(.9); }
+.round:hover { scale: 1.12; }
+.round:active { scale: .9; }
 .round.like:hover { background: var(--sun); }
 .round.like:hover svg { animation: beat .6s ease infinite; }
 @keyframes beat { 0%, 100% { transform: scale(1); } 40% { transform: scale(1.25); } }
@@ -401,14 +401,14 @@ button.chip:hover { transform: scale(1.06); }
 .about > :nth-child(2) { animation-delay: .05s; } .about > :nth-child(3) { animation-delay: .1s; } .about > :nth-child(4) { animation-delay: .15s; } .about > :nth-child(n+5) { animation-delay: .2s; }
 @keyframes slide-up { from { opacity: 0; translate: 0 24px; } to { opacity: 1; translate: 0; } }
 .tagline { font-family: var(--font); font-style: normal; font-size: 20px; line-height: 1.25; letter-spacing: .32px; }
-.photos a { border-radius: 20px; transition: transform .25s var(--spring); }
-.photos a:hover { transform: scale(1.05) rotate(-2deg); }
+.photos a { border-radius: 20px; transition: scale .25s var(--spring), rotate .25s var(--spring); }
+.photos a:hover { scale: 1.05; rotate: -2deg; }
 .empty h2 { font-size: 44px; }
 
 .overlay { background: rgba(32, 32, 32, .6); }
 .modal { border-radius: 32px; padding: 36px; animation: modal-in .45s var(--spring) both; }
 @keyframes modal-in { from { opacity: 0; transform: translateY(40px) scale(.94); } to { opacity: 1; transform: none; } }
-.match-modal { background: var(--sun); overflow: hidden; }
+.match-modal { background: var(--sun); }
 .match-modal .avatar { border: 6px solid #fff; animation: pop .6s var(--spring) .1s both; }
 .match-modal h2 { font-size: 44px; margin-bottom: 10px; }
 .match-modal .muted { color: var(--ink); font-size: 18px; }
