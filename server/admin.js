@@ -64,10 +64,10 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   }
 
   /** Records the grant; false when the offer ran out or this user already has it. */
-  function grantOffer(offerId, userId, matchId, characterId) {
-    if (!mayGift(userId, characterId)) return false;
+  function grantOffer(offerId, userId, matchId, characterId, level) {
+    if (level < RULES.giftMinLevel || !mayGift(userId, characterId)) return false;
     const o = q('SELECT * FROM offers WHERE id = ?').get(offerId);
-    if (!o || !o.active || (o.expires_at && o.expires_at <= Date.now())) return false;
+    if (!o || !o.active || level < o.min_level || (o.expires_at && o.expires_at <= Date.now())) return false;
     if (o.max_grants && q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(offerId).n >= o.max_grants) return false;
     return q('INSERT OR IGNORE INTO offer_grants (offer_id, user_id, match_id, character_id, at) VALUES (?, ?, ?, ?, ?)').run(offerId, userId, matchId, characterId, Date.now()).changes > 0;
   }

@@ -374,7 +374,15 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
     await call('POST', `/api/chat/${match.id}/send`, { text: 'any other voucher?' });
     await settle();
     assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 2);
-    await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 1 } });
+    // Raising the lowest gift level while a gift is on its way holds that gift back.
+    await admin('POST', '/admin-api/offers', { kind: 'coupon', title: 'Cake', code: 'CAKE-5', trigger: 'ask' });
+    await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 3 } });
+    db.prepare('UPDATE users SET energy = 20').run();
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'any other voucher?' });
+    await admin('PUT', '/admin-api/settings', { rules: { giftMinLevel: 4 } });
+    await settle();
+    assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 2);
+    await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 1, giftMinLevel: 3 } });
 
     const before = RULES.dailyGems;
     assert.equal((await admin('PUT', '/admin-api/settings', { rules: { dailyGems: 40 } })).body.rules.dailyGems, 40);

@@ -65,7 +65,6 @@ export function openDb(file) {
     db.exec(`ALTER TABLE offer_grants ADD COLUMN character_id TEXT;
       UPDATE offer_grants SET character_id = (SELECT character_id FROM matches WHERE matches.id = offer_grants.match_id);`);
   }
-  db.exec(`
-  `);
+  db.exec('CREATE INDEX IF NOT EXISTS offer_grants_monthly ON offer_grants (user_id, character_id, at)');
   return db;
 }

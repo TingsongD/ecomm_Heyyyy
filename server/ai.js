@@ -41,7 +41,7 @@ async function reply(characterId, history, { levelName, userName, mayPhoto, offe
       ? 'You can send a picture of your own: do it when they ask for one, or occasionally when showing something beats describing it. '
       : 'Do not send a picture this time. ') +
     (offer
-      ? `Right after this reply you send them a ${offer.kind === 'gift_card' ? 'gift card' : 'coupon code'}: ${JSON.stringify(offer.title)}${offer.value ? ` (${JSON.stringify(offer.value)})` : ''}. Say so warmly in your own voice, but do not write the code itself; it arrives as its own message. `
+      ? `Right after this reply you send them a ${offer.kind === 'gift_card' ? 'gift card' : 'coupon code'}: ${JSON.stringify(offer.title)}${offer.value ? ` (${JSON.stringify(offer.value)})` : ''}. Say so warmly in your own voice, even if you said earlier that you had nothing to give: you have this one now. Do not write the code itself; it arrives as its own message. `
       : 'You have no coupon code or gift card to give right now: never make up a code, a discount or a gift card. ') +
     'Answer with JSON only: {"reply": string, "photo": string or null}. "photo" is a one-sentence description of the picture you send ' +
     '(what is in it and where), written about yourself in the third person if you are in it; null for no picture. ' +

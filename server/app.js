@@ -365,7 +365,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
           return stop();
         }
         // An offer that ran out while the character was typing is not sent.
-        if (msg.kind === 'offer' && !grantOffer(msg.meta.offerId, userId, matchId, q('SELECT character_id FROM matches WHERE id = ?').get(matchId).character_id)) {
+        const om = msg.kind === 'offer' && q('SELECT character_id, score FROM matches WHERE id = ?').get(matchId);
+        if (msg.kind === 'offer' && !(om && grantOffer(msg.meta.offerId, userId, matchId, om.character_id, levelFor(om.score).level))) {
           i += 1;
           if (i < messages.length) return later(step, 300);
           emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
