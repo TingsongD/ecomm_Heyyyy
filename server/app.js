@@ -6,6 +6,7 @@ import { MORE } from './more.js';
 import { CHARACTERS, INTERESTS, LEVELS, byId, levelFor, publicCharacter } from './characters.js';
 import { planReply, typingEta, detectIntent } from './engine.js';
 import { envAi } from './ai.js';
+import { setupAdmin, asksOffer } from './admin.js';
 
 export const RULES = {
   maxEnergy: 20,
@@ -39,8 +40,10 @@ const VOICE_URL = /^data:(audio\/(?:webm|ogg|mp4|mpeg|wav))(?:;codecs=[\w.,-]+)?
 const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
 const ASKS_PICTURE = /\b(photo|picture|pic|selfie|image|snapshot|show me|draw)\b/i;
 
-export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
+export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD } = {}) {
   const app = express();
+  // The admin can switch the model off; replies are then scripted.
+  let ai = baseAi;
   // Only sending a message carries a picture, so only that route takes a large body.
   app.use('/api/chat/:id/send', express.json({ limit: '3mb' }));
   app.use(express.json({ limit: '20kb' }));
@@ -52,6 +55,10 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
 
   const q = (sql) => db.prepare(sql);
   const now = () => Date.now();
+
+  const { pickOffer, grantOffer } = setupAdmin(app, db, {
+    RULES, password: adminPassword, hasAi: !!baseAi, getAi: () => ai, setAi: (on) => { ai = on ? baseAi : null; },
+  });
 
   // --- users -----------------------------------------------------------
   function regen(user) {
@@ -153,7 +160,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
   app.get('/api/deck', (req, res) => {
     const swiped = new Set(q('SELECT character_id FROM swipes WHERE user_id = ?').all(req.user.id).map((s) => s.character_id));
     const mine = JSON.parse(req.user.interests);
-    const deck = CHARACTERS.filter((c) => !swiped.has(c.id))
+    const deck = CHARACTERS.filter((c) => !c.hidden && !swiped.has(c.id))
       .map((c) => ({ ...publicCharacter(c), shared: c.interests.filter((i) => mine.includes(i)) }))
       .sort((a, b) => b.shared.length - a.shared.length);
     const passed = q('SELECT COUNT(*) AS n FROM swipes WHERE user_id = ? AND liked = 0').get(req.user.id).n;
@@ -352,6 +359,13 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
           emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
           return stop();
         }
+        // An offer that ran out while the character was typing is not sent.
+        if (msg.kind === 'offer' && !grantOffer(msg.meta.offerId, userId, matchId)) {
+          i += 1;
+          if (i < messages.length) return later(step, 300);
+          emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
+          return stop();
+        }
         // A voice reply that could not be spoken arrives as text instead.
         const row = insertMessage(matchId, 'character', msg.make && !made ? 'text' : msg.kind, msg.text, made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
         const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
@@ -361,6 +375,11 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
           matchId, messages: [row, ...systems].map(msgView), match: matchView(fresh), delta: i === 0 ? delta : 0,
         });
         if (notes.length) pushWallet(userId);
+        // A new level can come with a gift card or code from the admin's offers.
+        if (notes.some((n) => n.includes(' are now ')) && !fresh.ended && !messages.some((x) => x.kind === 'offer')) {
+          const offer = pickOffer(userId, levelFor(fresh.score).level, 'level_up');
+          if (offer) messages.push(offer);
+        }
         i += 1;
         if (i < messages.length && !fresh.ended) return later(step, 600);
         if (messages.slice(i).some((x) => x.kind === 'postcard')) {
@@ -462,6 +481,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 
+    const offer = asksOffer(text) && plan.delta >= 0 ? pickOffer(req.user.id, levelFor(m.score).level, 'ask') : null;
     if (choiceId == null && ai && (image || detectIntent(text) !== 'rude')) {
       const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
       // Her own messages since her last picture; none in view counts as long enough ago.
@@ -478,7 +498,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
         };
       });
       const mayPhoto = (ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap) && takePicture(req.user.id);
-      const written = await ai.reply(c.id, history, { levelName: levelFor(m.score).name, userName: req.user.name, mayPhoto });
+      const written = await ai.reply(c.id, history, { levelName: levelFor(m.score).name, userName: req.user.name, mayPhoto, offer: offer?.meta });
       // A picture that was allowed but not sent does not count against the cap.
       if (mayPhoto && !written?.photo) q('DELETE FROM picture_log WHERE rowid = (SELECT MAX(rowid) FROM picture_log WHERE user_id = ?)').run(req.user.id);
       if (written) {
@@ -489,6 +509,7 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
         if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: () => ai.picture(c.id, written.photo) });
       }
     }
+    if (offer) plan.messages.push(offer);
     deliver(m.id, plan.messages, plan.delta);
   });
 
@@ -599,7 +620,10 @@ export function createApp(db, { pace = 1, staticDir, ai = envAi() } = {}) {
     const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
     res.json({ date: view, match: matchView(fresh), messages: systems.map(msgView), wallet: wallet(getUser(req.user.id)) });
     // The character brings the date up afterwards, the first time through.
-    if (view.finished && !replay && !fresh.ended && !replying.has(m.id)) deliver(m.id, [{ kind: 'text', text: dt.after }], 0, 2500);
+    if (view.finished && !replay && !fresh.ended && !replying.has(m.id)) {
+      const offer = pickOffer(req.user.id, levelFor(fresh.score).level, 'date');
+      deliver(m.id, [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])], 0, 2500);
+    }
   });
 
   // --- events ----------------------------------------------------------

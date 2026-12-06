@@ -1,0 +1,313 @@
+import React, { useCallback, useEffect, useState } from 'react';
+
+async function call(path, method = 'GET', body) {
+  const res = await fetch(`/admin-api${path}`, {
+    method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
+  return data;
+}
+
+const TABS = ['Overview', 'Offers', 'Users', 'Characters', 'Settings'];
+const TRIGGERS = { any: 'Any of these moments', level_up: 'When they reach a new level', date: 'After a date', ask: 'When they ask for one' };
+const KINDS = { coupon: 'Coupon code', gift_card: 'Gift card' };
+const RULE_LABELS = {
+  maxEnergy: 'Energy cap', regenMs: 'Energy refill time (ms per point)', startGems: 'Gems at sign-up', dailyGems: 'Daily gems',
+  levelUpGems: 'Gems per new level', refillCost: 'Energy refill cost (gems)', unlockCost: 'Postcard unlock cost (gems)',
+  rekindleCost: 'Rekindle cost (gems)', dateEnergy: 'Date cost (energy)', dateBonus: 'Date relationship bonus',
+  secondDateGems: 'Second date cost (gems)', keepsakeCost: 'Keepsake photo cost (gems)',
+  pictureGap: 'Messages between unprompted pictures', userPicturesPerDay: 'Generated pictures per user per day',
+  picturesPerDay: 'Generated pictures per day, everyone',
+};
+const day = (ms) => (ms ? new Date(ms).toLocaleDateString() : '');
+
+export default function Admin() {
+  const [session, setSession] = useState(null);
+  const [tab, setTab] = useState('Overview');
+  const refresh = useCallback(() => call('/session').then(setSession).catch(() => setSession({ enabled: false })), []);
+  useEffect(() => { document.title = 'Wavelength admin'; refresh(); }, [refresh]);
+
+  if (!session) return null;
+  if (!session.signedIn) return <Login enabled={session.enabled} onDone={refresh} />;
+  const Tab = { Overview, Offers, Users, Characters, Settings }[tab];
+  return (
+    <div className="admin">
+      <header className="admin-top">
+        <h1>Wavelength admin</h1>
+        <nav className="admin-tabs">
+          {TABS.map((t) => <button key={t} className={t === tab ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>)}
+        </nav>
+        <button className="btn small" onClick={() => call('/logout', 'POST').then(refresh)}>Sign out</button>
+      </header>
+      <main className="admin-main"><Tab onSignedOut={refresh} /></main>
+    </div>
+  );
+}
+
+function Login({ enabled, onDone }) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const submit = (e) => {
+    e.preventDefault();
+    call('/login', 'POST', { password }).then(onDone, (err) => setError(err.message));
+  };
+  return (
+    <div className="admin admin-login">
+      <form onSubmit={submit}>
+        <h1>Admin sign-in</h1>
+        {enabled ? (
+          <>
+            <label className="stack">Password
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus autoComplete="current-password" />
+            </label>
+            {error && <p className="error" role="alert">{error}</p>}
+            <button className="btn primary">Sign in</button>
+          </>
+        ) : <p>The dashboard is switched off: the server has no admin password set.</p>}
+      </form>
+    </div>
+  );
+}
+
+/** Loads a path; a lost sign-in sends the admin back to the password screen. */
+function useLoad(path, onSignedOut) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => call(path).then((d) => { setData(d); setError(''); }, (err) => {
+    if (err.status === 401) onSignedOut(); else setError(err.message);
+  }), [path, onSignedOut]);
+  useEffect(() => { load(); }, [load]);
+  return [data, load, error, setError];
+}
+
+function Overview({ onSignedOut }) {
+  const [d, , error] = useLoad('/overview', onSignedOut);
+  if (!d) return <p className="error">{error}</p>;
+  const stats = [
+    [d.users, 'People signed up'], [d.newUsers, 'New in the last day'], [d.matches, 'Matches'], [d.messages, 'Messages'],
+    [d.messagesToday, 'Messages in the last day'], [d.voiceMessages, 'Voice messages'], [d.picturesToday, 'Generated pictures, last day'],
+    [d.offersSent, 'Gift cards and codes sent'],
+  ];
+  return (
+    <>
+      <div className="stats">{stats.map(([n, label]) => <div className="stat" key={label}><b>{n}</b><span>{label}</span></div>)}</div>
+      <section className="panel">
+        <h2>AI model</h2>
+        <p>{!d.ai.available ? 'No model key on the server: replies are scripted.' : d.ai.on ? 'On: a model writes replies, reads pictures and voice, and makes pictures.' : 'Switched off in Settings: replies are scripted.'}</p>
+      </section>
+      <section className="panel">
+        <h2>By character</h2>
+        <table>
+          <thead><tr><th>Character</th><th>Matches</th><th>Messages</th></tr></thead>
+          <tbody>{d.byCharacter.map((c) => <tr key={c.id}><td>{c.name}</td><td>{c.matches}</td><td>{c.messages}</td></tr>)}</tbody>
+        </table>
+      </section>
+    </>
+  );
+}
+
+const BLANK = { kind: 'coupon', title: '', code: '', value: '', description: '', trigger: 'any', minLevel: 0, maxGrants: 0, expiresAt: '', active: true };
+
+function Offers({ onSignedOut }) {
+  const [d, load, error, setError] = useLoad('/offers', onSignedOut);
+  const [form, setForm] = useState(BLANK);
+  const [grants, setGrants] = useState(null);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
+  const submit = (e) => {
+    e.preventDefault();
+    const body = { ...form, expiresAt: form.expiresAt ? new Date(`${form.expiresAt}T23:59:59`).getTime() : null };
+    call(form.id ? `/offers/${form.id}` : '/offers', form.id ? 'PUT' : 'POST', body).then(() => { setForm(BLANK); load(); }, fail);
+  };
+  const edit = (o) => {
+    const p = (n) => String(n).padStart(2, '0');
+    const x = o.expiresAt && new Date(o.expiresAt);
+    setForm({ ...o, expiresAt: x ? `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}` : '' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const remove = (o) => window.confirm(`Delete "${o.title}"? Codes already sent stay in those chats.`) && call(`/offers/${o.id}`, 'DELETE').then(load, fail);
+  const toggle = (o) => call(`/offers/${o.id}`, 'PUT', { ...o, active: !o.active }).then(load, fail);
+  if (!d) return <p className="error">{error}</p>;
+  return (
+    <>
+      <section className="panel">
+        <h2>{form.id ? 'Edit offer' : 'Add a gift card or coupon code'}</h2>
+        <form onSubmit={submit}>
+          <div className="form-grid">
+            <label>Type<select value={form.kind} onChange={set('kind')}>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <label>Title<input value={form.title} onChange={set('title')} placeholder="Coffee on us" maxLength={80} required /></label>
+            <label>Code<input value={form.code} onChange={set('code')} placeholder="WAVE-COFFEE-10" maxLength={60} required /></label>
+            <label>Value shown<input value={form.value} onChange={set('value')} placeholder="$10 or 20% off" maxLength={40} /></label>
+            <label>Characters send it<select value={form.trigger} onChange={set('trigger')}>{Object.entries(TRIGGERS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <label>From relationship level<select value={form.minLevel} onChange={set('minLevel')}>{d.levels.map((l) => <option key={l.level} value={l.level}>{l.name}</option>)}</select></label>
+            <label>People who can get it (0 = no limit)<input type="number" min="0" value={form.maxGrants} onChange={set('maxGrants')} /></label>
+            <label>Last day to send it<input type="date" value={form.expiresAt} onChange={set('expiresAt')} /></label>
+            <label className="wide">Description and terms<textarea value={form.description} onChange={set('description')} maxLength={300} placeholder="Where it works and any conditions" /></label>
+          </div>
+          <div className="row">
+            <label className="check"><input type="checkbox" checked={form.active} onChange={set('active')} /> Active</label>
+            <button className="btn primary">{form.id ? 'Save changes' : 'Add offer'}</button>
+            {form.id && <button type="button" className="btn" onClick={() => setForm(BLANK)}>Cancel</button>}
+            {error && <span className="error" role="alert">{error}</span>}
+          </div>
+        </form>
+      </section>
+      <section className="panel">
+        <h2>Offers</h2>
+        <p className="muted">Each person gets a given offer once, from whichever character reaches the moment first.</p>
+        {d.offers.length === 0 ? <p>No offers yet. Add one above and characters start sending it.</p> : (
+          <table>
+            <thead><tr><th>Offer</th><th>Code</th><th>Sent when</th><th>Sent</th><th>Ends</th><th>Status</th><th /></tr></thead>
+            <tbody>
+              {d.offers.map((o) => (
+                <tr key={o.id}>
+                  <td><b>{o.title}</b><br /><span className="muted">{KINDS[o.kind]}{o.value ? `, ${o.value}` : ''}</span></td>
+                  <td><code>{o.code}</code></td>
+                  <td>{TRIGGERS[o.trigger]}<br /><span className="muted">from {d.levels[o.minLevel]?.name}</span></td>
+                  <td>{o.granted}{o.maxGrants ? ` of ${o.maxGrants}` : ''}</td>
+                  <td>{day(o.expiresAt) || 'No end'}</td>
+                  <td><span className={`pill ${o.active ? 'on' : 'off'}`}>{o.active ? 'Active' : 'Paused'}</span></td>
+                  <td className="acts">
+                    <button className="btn small" onClick={() => call(`/offers/${o.id}/grants`).then((g) => setGrants({ offer: o, rows: g.grants }), fail)}>Who got it</button>
+                    <button className="btn small" onClick={() => toggle(o)}>{o.active ? 'Pause' : 'Resume'}</button>
+                    <button className="btn small" onClick={() => edit(o)}>Edit</button>
+                    <button className="btn small" onClick={() => remove(o)}>Delete</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      {grants && (
+        <section className="panel">
+          <h2>Who got "{grants.offer.title}"</h2>
+          {grants.rows.length === 0 ? <p>Nobody yet.</p> : (
+            <table>
+              <thead><tr><th>Person</th><th>From</th><th>When</th></tr></thead>
+              <tbody>{grants.rows.map((g, i) => <tr key={i}><td>{g.name || 'Deleted user'}</td><td>{g.characterId || ''}</td><td>{new Date(g.at).toLocaleString()}</td></tr>)}</tbody>
+            </table>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+
+function Users({ onSignedOut }) {
+  const [d, load, error, setError] = useLoad('/users', onSignedOut);
+  const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
+  const gems = (u) => {
+    const n = Number(window.prompt(`Gems to add to ${u.name} (negative to remove)`, '50'));
+    if (n) call(`/users/${u.id}/grant`, 'POST', { gems: n }).then(load, fail);
+  };
+  const remove = (u) => window.confirm(`Delete ${u.name} and all their chats? This cannot be undone.`) && call(`/users/${u.id}`, 'DELETE').then(load, fail);
+  if (!d) return <p className="error">{error}</p>;
+  return (
+    <section className="panel">
+      <h2>Users</h2>
+      {error && <p className="error" role="alert">{error}</p>}
+      {d.users.length === 0 ? <p>Nobody has signed up yet.</p> : (
+        <table>
+          <thead><tr><th>Name</th><th>Joined</th><th>Matches</th><th>Messages sent</th><th>Offers</th><th>Gems</th><th>Energy</th><th /></tr></thead>
+          <tbody>
+            {d.users.map((u) => (
+              <tr key={u.id}>
+                <td>{u.name}</td><td>{day(u.createdAt)}</td><td>{u.matches}</td><td>{u.sent}</td><td>{u.offers}</td><td>{u.gems}</td><td>{u.energy}</td>
+                <td className="acts">
+                  <button className="btn small" onClick={() => gems(u)}>Give gems</button>
+                  <button className="btn small" onClick={() => call(`/users/${u.id}/grant`, 'POST', { refill: true }).then(load, fail)}>Refill energy</button>
+                  <button className="btn small" onClick={() => remove(u)}>Delete</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+function Characters({ onSignedOut }) {
+  const [d, load, error] = useLoad('/characters', onSignedOut);
+  if (!d) return <p className="error">{error}</p>;
+  return (
+    <section className="panel">
+      <h2>Characters</h2>
+      <p className="muted">The role, tagline and bio show on profiles and shape how the model writes each character.</p>
+      {d.characters.map((c) => <CharacterRow key={c.id} c={c} onSaved={load} onSignedOut={onSignedOut} />)}
+    </section>
+  );
+}
+
+function CharacterRow({ c, onSaved, onSignedOut }) {
+  const [form, setForm] = useState(c);
+  const [note, setNote] = useState('');
+  const set = (k) => (e) => { setNote(''); setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }); };
+  const save = () => call(`/characters/${c.id}`, 'PUT', form).then(() => { setNote('Saved'); onSaved(); },
+    (err) => (err.status === 401 ? onSignedOut() : setNote(err.message)));
+  return (
+    <div className="char-row">
+      <img src={c.photo} alt="" />
+      <div>
+        <h3>{c.name}, {c.age}</h3>
+        <div className="form-grid">
+          <label>Role<input value={form.role} onChange={set('role')} maxLength={600} /></label>
+          <label>Tagline<input value={form.tagline} onChange={set('tagline')} maxLength={600} /></label>
+          <label className="wide">Bio<textarea value={form.bio} onChange={set('bio')} maxLength={600} /></label>
+        </div>
+        <div className="row">
+          <label className="check"><input type="checkbox" checked={form.hidden} onChange={set('hidden')} /> Hide from Discover</label>
+          <button className="btn small primary" onClick={save}>Save</button>
+          {note && <span className="muted" role="status">{note}</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Settings({ onSignedOut }) {
+  const [d, load, error, setError] = useLoad('/settings', onSignedOut);
+  const [rules, setRules] = useState(null);
+  const [note, setNote] = useState('');
+  useEffect(() => { if (d) setRules(d.rules); }, [d]);
+  const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
+  if (!d || !rules) return <p className="error">{error}</p>;
+  const save = (e) => {
+    e.preventDefault();
+    call('/settings', 'PUT', { rules }).then(() => { setNote('Saved'); setError(''); load(); }, fail);
+  };
+  return (
+    <>
+      <section className="panel">
+        <h2>AI model</h2>
+        {d.ai.available ? (
+          <label className="check">
+            <input type="checkbox" checked={d.ai.on} onChange={(e) => call('/settings', 'PUT', { aiOn: e.target.checked }).then(load, fail)} />
+            A model writes replies, reads pictures and voice, and makes pictures. Off means scripted replies.
+          </label>
+        ) : <p>No model key on the server, so replies are scripted.</p>}
+      </section>
+      <section className="panel">
+        <h2>Energy, gems and limits</h2>
+        <form onSubmit={save}>
+          <div className="form-grid">
+            {Object.keys(rules).map((k) => (
+              <label key={k}>{RULE_LABELS[k] || k}
+                <input type="number" value={rules[k]} onChange={(e) => { setNote(''); setRules({ ...rules, [k]: e.target.value }); }} />
+                <span>Default {d.defaults[k]}</span>
+              </label>
+            ))}
+          </div>
+          <div className="row">
+            <button className="btn primary">Save settings</button>
+            <button type="button" className="btn" onClick={() => setRules(d.defaults)}>Fill in defaults</button>
+            {note && <span className="muted" role="status">{note}</span>}
+            {error && <span className="error" role="alert">{error}</span>}
+          </div>
+        </form>
+      </section>
+    </>
+  );
+}

@@ -7,7 +7,7 @@ import { CHARACTERS, levelFor } from './characters.js';
 
 async function client(pace = 0, ai = null) {
   const db = openDb(':memory:');
-  const app = createApp(db, { pace, ai });
+  const app = createApp(db, { pace, ai, adminPassword: 'letmein' });
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
@@ -314,4 +314,60 @@ test('a voice message is transcribed, answered out loud, and playable in byte ra
   await settle();
   assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { text: 'hello' })).status, 200);
   c.close();
+});
+
+test('admin dashboard needs the password and manages offers and settings', async () => {
+  const { call, close } = await client();
+  try {
+    assert.equal((await call('GET', '/admin-api/offers')).status, 401);
+    assert.equal((await call('POST', '/admin-api/login', { password: 'nope' })).status, 401);
+    const login = await call('POST', '/admin-api/login', { password: 'letmein' });
+    assert.equal(login.status, 200);
+  } finally { close(); }
+});
+
+test('a character sends an offer once when asked, and only while it lasts', async () => {
+  const { call, close, base } = await client();
+  const admin = async (method, url, body) => {
+    const res = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie: admin.cookie || '' }, body: body ? JSON.stringify(body) : undefined });
+    const set = res.headers.get('set-cookie');
+    if (set) admin.cookie = set.split(';')[0];
+    return { status: res.status, body: await res.json() };
+  };
+  try {
+    await admin('POST', '/admin-api/login', { password: 'letmein' });
+    assert.equal((await admin('POST', '/admin-api/offers', { title: 'No code' })).status, 400);
+    const offer = (await admin('POST', '/admin-api/offers', { kind: 'gift_card', title: 'Coffee on us', code: 'WAVE-10', value: '$10', trigger: 'ask', maxGrants: 1 })).body.offer;
+    assert.equal(offer.granted, 0);
+
+    await call('GET', '/api/me');
+    await call('POST', '/api/onboarding', { name: 'Sam', interests: ['sea'] });
+    const match = (await call('POST', '/api/swipe', { characterId: 'soren', like: true })).body.match;
+    await settle();
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'do you have a coupon for me?' });
+    await settle();
+    let offers = (await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer');
+    assert.equal(offers.length, 1);
+    assert.equal(offers[0].meta.code, 'WAVE-10');
+    // Asking again does not send the same offer twice.
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'another gift card please' });
+    await settle();
+    offers = (await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer');
+    assert.equal(offers.length, 1);
+    assert.equal((await admin('GET', '/admin-api/offers')).body.offers[0].granted, 1);
+    assert.equal((await admin('GET', `/admin-api/offers/${offer.id}/grants`)).body.grants[0].name, 'Sam');
+    assert.equal((await admin('GET', '/admin-api/overview')).body.offersSent, 1);
+
+    const before = RULES.dailyGems;
+    assert.equal((await admin('PUT', '/admin-api/settings', { rules: { dailyGems: 40 } })).body.rules.dailyGems, 40);
+    assert.equal((await call('GET', '/api/me')).body.rules.dailyGems, 40);
+    assert.equal((await admin('PUT', '/admin-api/settings', { rules: { maxEnergy: 0 } })).status, 400);
+    await admin('PUT', '/admin-api/settings', { rules: { dailyGems: before } });
+
+    await admin('PUT', '/admin-api/characters/juno', { role: 'Morning radio host', hidden: true });
+    const deck = (await call('GET', '/api/deck')).body.deck;
+    assert.ok(!deck.some((c) => c.id === 'juno'));
+    await admin('PUT', '/admin-api/characters/juno', {});
+    assert.ok((await call('GET', '/api/deck')).body.deck.some((c) => c.id === 'juno' && c.role === 'Late-night radio host'));
+  } finally { close(); }
 });

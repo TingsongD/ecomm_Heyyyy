@@ -48,6 +48,17 @@ export function openDb(file) {
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, created_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS picture_log (user_id TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS offers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL, title TEXT NOT NULL, code TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+      trigger TEXT NOT NULL DEFAULT 'any', min_level INTEGER NOT NULL DEFAULT 0, max_grants INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS offer_grants (
+      offer_id INTEGER NOT NULL, user_id TEXT NOT NULL, match_id INTEGER, at INTEGER NOT NULL,
+      PRIMARY KEY (offer_id, user_id)
+    );
     CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, id);
   `);
   return db;

@@ -30,7 +30,7 @@ async function post(path, body, timeoutMs) {
  * history: [{ sender, text, image? }] oldest first, where image is a data URL the user sent.
  * Returns { text, photo } where photo is a short description of a picture to send, or null.
  */
-async function reply(characterId, history, { levelName, userName, mayPhoto }) {
+async function reply(characterId, history, { levelName, userName, mayPhoto, offer }) {
   const c = byId[characterId];
   const system =
     `You are ${c.name}, ${c.age}, ${c.role}. ${c.bio} Interests: ${c.interests.join(', ')}. ` +
@@ -40,6 +40,9 @@ async function reply(characterId, history, { levelName, userName, mayPhoto }) {
     (mayPhoto
       ? 'You can send a picture of your own: do it when they ask for one, or occasionally when showing something beats describing it. '
       : 'Do not send a picture this time. ') +
+    (offer
+      ? `Right after this reply you send them a ${offer.kind === 'gift_card' ? 'gift card' : 'coupon code'}: ${JSON.stringify(offer.title)}${offer.value ? ` (${JSON.stringify(offer.value)})` : ''}. Say so warmly in your own voice, but do not write the code itself; it arrives as its own message. `
+      : 'You have no coupon code or gift card to give right now: never make up a code, a discount or a gift card. ') +
     'Answer with JSON only: {"reply": string, "photo": string or null}. "photo" is a one-sentence description of the picture you send ' +
     '(what is in it and where), written about yourself in the third person if you are in it; null for no picture. ' +
     `When they ask for a selfie or a picture of you, "photo" must say that ${c.name.split(' ')[0]} is in the frame, face visible.`;
