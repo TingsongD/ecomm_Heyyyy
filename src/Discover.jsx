@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { Avatar, Icon, Photos } from './Art.jsx';
+import { Avatar, Icon, Photos, Rise } from './Art.jsx';
 import Dialog from './Dialog.jsx';
 
 const STAMP = 80;
@@ -74,8 +74,8 @@ export default function Discover({ interests, onMatched, notify }) {
   return (
     <main className="discover">
       <header className="page-head">
-        <h1>Discover</h1>
-        {top && <p className="muted">Drag the card or use the buttons<span className="keys-hint">, or press ← to pass and → to like</span>.</p>}
+        <h1><Rise>Who's catching your eye?</Rise></h1>
+        {top && <p className="muted">Swipe the card or tap a button<span className="keys-hint">, or press ← to pass and → to like</span>.</p>}
       </header>
 
       {top ? (
@@ -127,7 +127,7 @@ export default function Discover({ interests, onMatched, notify }) {
         </div>
       ) : (
         <div className="empty">
-          <h2>You have met everyone.</h2>
+          <h2><Rise>That's everyone, for now.</Rise></h2>
           <p className="muted">Your matches are waiting in Chats.</p>
           {lastPass && <button className="btn" onClick={undo}>Undo pass on {lastPass.name.split(' ')[0]}</button>}
           {passed > 0 && (
@@ -139,12 +139,12 @@ export default function Discover({ interests, onMatched, notify }) {
       {matched && (
         <Dialog label="New match" className="match-modal" onClose={() => setMatched(null)}>
             <Avatar look={matched.character.look} photo={matched.character.photos[0]} size={120} />
-            <p className="eyebrow">It is a match</p>
-            <h2>You and {matched.character.name.split(' ')[0]} are on the same wavelength.</h2>
-            <p className="muted">{matched.character.name.split(' ')[0]} is already writing to you.</p>
+            <p className="eyebrow">It's a match</p>
+            <h2><Rise>{`You and ${matched.character.name.split(' ')[0]} are on the same wavelength.`}</Rise></h2>
+            <p className="muted">{matched.character.name.split(' ')[0]} is already typing. Your move.</p>
             <div className="row">
-              <button className="btn" onClick={() => setMatched(null)}>Keep looking</button>
-              <button className="btn primary" data-autofocus onClick={() => { onMatched(matched, true); setMatched(null); }}>Open chat</button>
+              <button className="btn" onClick={() => setMatched(null)}>Keep swiping</button>
+              <button className="btn primary" data-autofocus onClick={() => { onMatched(matched, true); setMatched(null); }}>Say hi</button>
             </div>
         </Dialog>
       )}

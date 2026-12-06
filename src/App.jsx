@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { Avatar, Icon } from './Art.jsx';
+import { Avatar, Icon, Rise } from './Art.jsx';
 import Discover from './Discover.jsx';
 import Chat from './Chat.jsx';
 import Dialog from './Dialog.jsx';
@@ -39,13 +39,13 @@ function Onboarding({ interests, onDone }) {
     <main className="onboard">
       <form className="onboard-card" onSubmit={submit}>
         <div className="brand brand-lg"><Icon.logo width="44" height="44" /> Wavelength</div>
-        <h1>Characters who write back.</h1>
+        <h1><Rise>Make the first move. They always write back.</Rise></h1>
         <p className="muted">
-          Meet six people who do not exist, find the ones you click with, and see where the conversation goes.
+          Six characters, zero small talk you don't want. Like who you like, say what you mean, and see where it goes.
         </p>
-        <label htmlFor="name">What should they call you?</label>
+        <label htmlFor="name">First things first: what's your name?</label>
         <input id="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} placeholder="Your name" autoFocus />
-        <label>What are you into? <span className="muted">Shapes who you meet first.</span></label>
+        <label>What are you into? <span className="muted">We'll introduce your kind of people first.</span></label>
         <div className="chips">
           {interests.map((i) => (
             <button type="button" key={i} className={`chip ${picked.includes(i) ? 'on' : ''}`} onClick={() => toggle(i)} aria-pressed={picked.includes(i)}>
@@ -54,7 +54,7 @@ function Onboarding({ interests, onDone }) {
           ))}
         </div>
         {error && <p className="error">{error}</p>}
-        <button className="btn primary big" disabled={!name.trim()}>Start meeting people</button>
+        <button className="btn primary big" disabled={!name.trim()}>Let's go</button>
         <p className="muted small hint">{name.trim() ? 'Interests are optional.' : 'Enter a name to continue. Interests are optional.'}</p>
       </form>
     </main>
