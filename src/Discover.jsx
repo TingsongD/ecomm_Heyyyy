@@ -82,11 +82,12 @@ export default function Discover({ interests, onMatched, notify }) {
         <div className="discover-grid">
           <div className="stack">
             {deck[1] && (
-              <div className="card behind" aria-hidden="true">
+              <div key={deck[1].id} className="card behind" aria-hidden="true">
                 <Avatar look={deck[1].look} photo={deck[1].photos[0]} square className="card-art" size="100%" />
               </div>
             )}
             <article
+              key={top.id}
               className={`card ${drag.active && !leaving ? 'dragging' : ''}`}
               style={{ transform: `translateX(${x}px) rotate(${x / 28}deg)`, opacity: leaving ? 0 : 1 }}
               {...pointer}
