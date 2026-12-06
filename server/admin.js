@@ -76,7 +76,9 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     sessions.delete(t);
     return false;
   };
-  // Failed sign-ins are counted per caller, so one caller cannot lock the others out.
+  // Failed sign-ins are counted per caller, so one caller cannot lock the others out. The caller's address comes
+  // from a header it can forge, so a much larger total cap bounds guessing whatever the header says.
+  const MAX_FAILS = 10, MAX_FAILS_TOTAL = 300;
   const attempts = new Map();
   const caller = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
 
@@ -86,7 +88,9 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     const since = Date.now() - 10 * 60 * 1000;
     for (const [k, v] of attempts) if (!v.some((t) => t > since)) attempts.delete(k);
     const mine = (attempts.get(caller(req)) || []).filter((t) => t > since);
-    if (mine.length >= 10) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
+    let total = 0;
+    for (const v of attempts.values()) total += v.filter((t) => t > since).length;
+    if (mine.length >= MAX_FAILS || total >= MAX_FAILS_TOTAL) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
     const given = crypto.createHash('sha256').update(String(req.body?.password || '')).digest('hex');
     if (!same(given, crypto.createHash('sha256').update(password).digest('hex'))) {
       attempts.set(caller(req), [...mine, Date.now()]);
