@@ -361,6 +361,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                   ? <Postcard msg={m} cost={rules.unlockCost} onUnlock={() => unlock(m.id)} />
                   : m.kind === 'image' ? <Picture msg={m} />
                     : m.kind === 'voice' ? <Voice msg={m} />
+                    : m.kind === 'offer' ? <Offer msg={m} />
                     : <p className="bubble">{m.text}</p>}
                 {m === lastMine && <small className="receipt">{m.seen ? 'Read' : 'Sent'}</small>}
               </div>
@@ -495,3 +496,31 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
 });
 
 export default Chat;
+
+function Offer({ msg }) {
+  const { kind, title, code, value, description, expiresAt } = msg.meta;
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch { /* The code stays selectable. */ }
+  };
+  return (
+    <>
+      {msg.text && <p className="bubble">{msg.text}</p>}
+      <div className={`offer ${kind}`}>
+        <p className="eyebrow">{kind === 'gift_card' ? 'Gift card' : 'Coupon code'}</p>
+        <p className="offer-title">{title}</p>
+        {value && <p className="offer-value">{value}</p>}
+        {description && <p className="offer-text">{description}</p>}
+        <div className="offer-code">
+          <code>{code}</code>
+          <button className="btn small" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+        </div>
+        {expiresAt && <small className="muted">Use by {new Date(expiresAt).toLocaleDateString()}</small>}
+      </div>
+    </>
+  );
+}

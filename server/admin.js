@@ -1,0 +1,238 @@
+import crypto from 'node:crypto';
+import { CHARACTERS, LEVELS } from './characters.js';
+
+// Rules the admin may change, with the smallest value each accepts.
+const EDITABLE = {
+  maxEnergy: 1, regenMs: 1000, startGems: 0, dailyGems: 0, levelUpGems: 0, refillCost: 0, unlockCost: 0, rekindleCost: 0,
+  dateEnergy: 0, dateBonus: 0, secondDateGems: 0, keepsakeCost: 0, pictureGap: 1, userPicturesPerDay: 0, picturesPerDay: 0,
+};
+const CHARACTER_FIELDS = ['role', 'tagline', 'bio'];
+export const OFFER_TRIGGERS = ['level_up', 'date', 'ask', 'any'];
+const OFFER_KINDS = ['coupon', 'gift_card'];
+const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|deals?)\b/i;
+export const asksOffer = (text) => ASKS_OFFER.test(text || '');
+
+const DEFAULT_CHARACTERS = Object.fromEntries(CHARACTERS.map((c) => [c.id, Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]]))]));
+
+export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWORD, getAi, setAi, hasAi }) {
+  const q = (sql) => db.prepare(sql);
+  const defaults = { ...RULES };
+  const setting = (key, fallback) => {
+    const row = q('SELECT value FROM settings WHERE key = ?').get(key);
+    return row ? JSON.parse(row.value) : fallback;
+  };
+  const save = (key, value) => q('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
+
+  // Saved settings apply from start-up.
+  const applyRules = () => { Object.assign(RULES, defaults, setting('rules', {})); };
+  const applyCharacters = () => {
+    const saved = setting('characters', {});
+    for (const c of CHARACTERS) Object.assign(c, DEFAULT_CHARACTERS[c.id], saved[c.id]?.fields, { hidden: !!saved[c.id]?.hidden });
+  };
+  applyRules();
+  applyCharacters();
+  if (setting('aiOff', false)) setAi(false);
+
+  // --- offers the characters hand out ------------------------------------
+  const offerView = (o) => ({
+    id: o.id, kind: o.kind, title: o.title, code: o.code, value: o.value, description: o.description, trigger: o.trigger,
+    minLevel: o.min_level, maxGrants: o.max_grants, expiresAt: o.expires_at, active: !!o.active,
+    granted: q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(o.id).n,
+  });
+
+  /** A chat message carrying an offer this user has not had yet, or null. It is granted when delivered. */
+  function pickOffer(userId, level, trigger) {
+    const rows = q(`SELECT o.* FROM offers o WHERE o.active = 1 AND o.min_level <= ? AND (o.trigger = ? OR o.trigger = 'any')
+      AND (o.expires_at IS NULL OR o.expires_at > ?)
+      AND NOT EXISTS (SELECT 1 FROM offer_grants g WHERE g.offer_id = o.id AND g.user_id = ?)
+      AND (o.max_grants = 0 OR (SELECT COUNT(*) FROM offer_grants g WHERE g.offer_id = o.id) < o.max_grants)
+      ORDER BY o.id`).all(level, trigger, Date.now(), userId);
+    const o = rows[0];
+    if (!o) return null;
+    return {
+      kind: 'offer',
+      text: o.kind === 'gift_card' ? 'I got you a little something.' : 'Here, I saved you a code.',
+      meta: { offerId: o.id, kind: o.kind, title: o.title, code: o.code, value: o.value, description: o.description, expiresAt: o.expires_at },
+    };
+  }
+
+  /** Records the grant; false when the offer ran out or this user already has it. */
+  function grantOffer(offerId, userId, matchId) {
+    const o = q('SELECT * FROM offers WHERE id = ?').get(offerId);
+    if (!o || !o.active || (o.expires_at && o.expires_at <= Date.now())) return false;
+    if (o.max_grants && q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(offerId).n >= o.max_grants) return false;
+    return q('INSERT OR IGNORE INTO offer_grants (offer_id, user_id, match_id, at) VALUES (?, ?, ?, ?)').run(offerId, userId, matchId, Date.now()).changes > 0;
+  }
+
+  // --- sign-in -----------------------------------------------------------
+  const SESSION_MS = 12 * 60 * 60 * 1000;
+  const sessions = new Map(); // token -> expiry; signing out or a restart ends them
+  const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const cookieToken = (req) => /(?:^|;\s*)wl_admin=([a-f0-9]{64})/.exec(req.headers.cookie || '')?.[1];
+  const signedIn = (req) => {
+    const t = cookieToken(req);
+    if (!password || !t || !sessions.has(t)) return false;
+    if (sessions.get(t) > Date.now()) return true;
+    sessions.delete(t);
+    return false;
+  };
+  // Failed sign-ins are counted per caller, so one caller cannot lock the others out. The caller's address comes
+  // from a header it can forge, so a much larger total cap bounds guessing whatever the header says.
+  const MAX_FAILS = 10, MAX_FAILS_TOTAL = 300;
+  const attempts = new Map();
+  const caller = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
+
+  app.get('/admin-api/session', (req, res) => res.json({ enabled: !!password, signedIn: signedIn(req) }));
+  app.post('/admin-api/login', (req, res) => {
+    if (!password) return res.status(503).json({ error: 'The admin dashboard is switched off: no admin password is set.' });
+    const since = Date.now() - 10 * 60 * 1000;
+    for (const [k, v] of attempts) if (!v.some((t) => t > since)) attempts.delete(k);
+    const mine = (attempts.get(caller(req)) || []).filter((t) => t > since);
+    let total = 0;
+    for (const v of attempts.values()) total += v.filter((t) => t > since).length;
+    if (mine.length >= MAX_FAILS || total >= MAX_FAILS_TOTAL) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
+    const given = crypto.createHash('sha256').update(String(req.body?.password || '')).digest('hex');
+    if (!same(given, crypto.createHash('sha256').update(password).digest('hex'))) {
+      attempts.set(caller(req), [...mine, Date.now()]);
+      return res.status(401).json({ error: 'That password is not right.' });
+    }
+    const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    const token = crypto.randomBytes(32).toString('hex');
+    sessions.set(token, Date.now() + SESSION_MS);
+    res.setHeader('Set-Cookie', `wl_admin=${token}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Strict${https ? '; Secure' : ''}`);
+    res.json({ ok: true });
+  });
+  app.post('/admin-api/logout', (req, res) => {
+    sessions.delete(cookieToken(req));
+    res.setHeader('Set-Cookie', 'wl_admin=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+    res.json({ ok: true });
+  });
+  app.use('/admin-api', (req, res, next) => (signedIn(req) ? next() : res.status(401).json({ error: 'Sign in first.' })));
+
+  // --- overview ----------------------------------------------------------
+  const count = (sql, ...args) => q(sql).get(...args).n;
+  app.get('/admin-api/overview', (req, res) => {
+    const day = Date.now() - 86400000;
+    res.json({
+      users: count('SELECT COUNT(*) AS n FROM users WHERE name IS NOT NULL'),
+      newUsers: count('SELECT COUNT(*) AS n FROM users WHERE name IS NOT NULL AND created_at > ?', day),
+      matches: count('SELECT COUNT(*) AS n FROM matches'),
+      messages: count("SELECT COUNT(*) AS n FROM messages WHERE sender != 'system'"),
+      messagesToday: count("SELECT COUNT(*) AS n FROM messages WHERE sender != 'system' AND created_at > ?", day),
+      picturesToday: count('SELECT COUNT(*) AS n FROM picture_log WHERE at > ?', day),
+      voiceMessages: count("SELECT COUNT(*) AS n FROM messages WHERE kind = 'voice'"),
+      offersSent: count('SELECT COUNT(*) AS n FROM offer_grants'),
+      ai: { available: hasAi, on: !!getAi() },
+      byCharacter: CHARACTERS.map((c) => ({
+        id: c.id, name: c.name,
+        matches: count('SELECT COUNT(*) AS n FROM matches WHERE character_id = ?', c.id),
+        messages: count("SELECT COUNT(*) AS n FROM messages m JOIN matches x ON x.id = m.match_id WHERE x.character_id = ? AND m.sender != 'system'", c.id),
+      })),
+    });
+  });
+
+  // --- offers ------------------------------------------------------------
+  function readOffer(body) {
+    const text = (v, max) => String(v ?? '').trim().slice(0, max);
+    const o = {
+      kind: OFFER_KINDS.includes(body.kind) ? body.kind : 'coupon',
+      title: text(body.title, 80), code: text(body.code, 60), value: text(body.value, 40), description: text(body.description, 300),
+      trigger: OFFER_TRIGGERS.includes(body.trigger) ? body.trigger : 'any',
+      min_level: Math.max(0, Math.min(LEVELS.length - 1, Math.floor(Number(body.minLevel)) || 0)),
+      max_grants: Math.max(0, Math.floor(Number(body.maxGrants)) || 0),
+      expires_at: body.expiresAt ? Number(body.expiresAt) || Date.parse(body.expiresAt) || null : null,
+      active: body.active === false ? 0 : 1,
+    };
+    return o.title && o.code ? o : null;
+  }
+  app.get('/admin-api/offers', (req, res) => res.json({ offers: q('SELECT * FROM offers ORDER BY id DESC').all().map(offerView), levels: LEVELS }));
+  app.post('/admin-api/offers', (req, res) => {
+    const o = readOffer(req.body || {});
+    if (!o) return res.status(400).json({ error: 'An offer needs a title and a code.' });
+    const r = q(`INSERT INTO offers (kind, title, code, value, description, trigger, min_level, max_grants, expires_at, active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active, Date.now());
+    res.json({ offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(Number(r.lastInsertRowid))) });
+  });
+  app.put('/admin-api/offers/:id', (req, res) => {
+    const o = readOffer(req.body || {});
+    if (!o) return res.status(400).json({ error: 'An offer needs a title and a code.' });
+    const r = q(`UPDATE offers SET kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, active = ?
+      WHERE id = ?`).run(o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active, Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'No such offer.' });
+    res.json({ offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(Number(req.params.id))) });
+  });
+  app.delete('/admin-api/offers/:id', (req, res) => {
+    // Codes already sent stay in those chats.
+    q('DELETE FROM offers WHERE id = ?').run(Number(req.params.id));
+    q('DELETE FROM offer_grants WHERE offer_id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+  app.get('/admin-api/offers/:id/grants', (req, res) => {
+    res.json({ grants: q(`SELECT g.at, u.name, x.character_id AS characterId FROM offer_grants g LEFT JOIN users u ON u.id = g.user_id
+      LEFT JOIN matches x ON x.id = g.match_id WHERE g.offer_id = ? ORDER BY g.at DESC LIMIT 200`).all(Number(req.params.id)) });
+  });
+
+  // --- users -------------------------------------------------------------
+  app.get('/admin-api/users', (req, res) => {
+    res.json({ users: q(`SELECT u.id, u.name, u.gems, u.energy, u.created_at AS createdAt,
+      (SELECT COUNT(*) FROM matches m WHERE m.user_id = u.id) AS matches,
+      (SELECT COUNT(*) FROM messages g JOIN matches m ON m.id = g.match_id WHERE m.user_id = u.id AND g.sender = 'user') AS sent,
+      (SELECT COUNT(*) FROM offer_grants o WHERE o.user_id = u.id) AS offers
+      FROM users u WHERE u.name IS NOT NULL ORDER BY u.created_at DESC LIMIT 500`).all() });
+  });
+  app.post('/admin-api/users/:id/grant', (req, res) => {
+    const gems = Math.max(-100000, Math.min(100000, Math.floor(Number(req.body?.gems)) || 0));
+    const r = q('UPDATE users SET gems = MAX(0, gems + ?), energy = CASE WHEN ? THEN ? ELSE energy END WHERE id = ?').run(
+      gems, req.body?.refill ? 1 : 0, RULES.maxEnergy, req.params.id);
+    if (!r.changes) return res.status(404).json({ error: 'No such user.' });
+    res.json({ ok: true });
+  });
+  app.delete('/admin-api/users/:id', (req, res) => {
+    const id = req.params.id;
+    q('DELETE FROM messages WHERE match_id IN (SELECT id FROM matches WHERE user_id = ?)').run(id);
+    // Offers and pictures they already had still count against the caps.
+    for (const t of ['matches', 'swipes', 'rewards', 'media']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
+    q('DELETE FROM users WHERE id = ?').run(id);
+    res.json({ ok: true });
+  });
+
+  // --- characters and settings -------------------------------------------
+  const characterView = (c) => ({ id: c.id, name: c.name, age: c.age, photo: `/people/${c.id}-1.jpg`, hidden: !!c.hidden, ...Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]])) });
+  app.get('/admin-api/characters', (req, res) => res.json({ characters: CHARACTERS.map(characterView) }));
+  app.put('/admin-api/characters/:id', (req, res) => {
+    const c = CHARACTERS.find((x) => x.id === req.params.id);
+    if (!c) return res.status(404).json({ error: 'No such character.' });
+    const saved = setting('characters', {});
+    const fields = {};
+    for (const f of CHARACTER_FIELDS) {
+      const v = String(req.body?.[f] ?? '').trim().slice(0, 600);
+      if (v && v !== DEFAULT_CHARACTERS[c.id][f]) fields[f] = v;
+    }
+    saved[c.id] = { fields, hidden: !!req.body?.hidden };
+    save('characters', saved);
+    applyCharacters();
+    res.json({ character: characterView(c) });
+  });
+
+  const settingsView = () => ({
+    rules: Object.fromEntries(Object.keys(EDITABLE).map((k) => [k, RULES[k]])),
+    defaults: Object.fromEntries(Object.keys(EDITABLE).map((k) => [k, defaults[k]])),
+    ai: { available: hasAi, on: !!getAi() },
+  });
+  app.get('/admin-api/settings', (req, res) => res.json(settingsView()));
+  app.put('/admin-api/settings', (req, res) => {
+    const rules = setting('rules', {});
+    for (const [k, min] of Object.entries(EDITABLE)) {
+      if (req.body?.rules?.[k] == null) continue;
+      const v = Math.floor(Number(req.body.rules[k]));
+      if (!Number.isFinite(v) || v < min || v > 1e9) return res.status(400).json({ error: `${k} must be a whole number of at least ${min}.` });
+      if (v === defaults[k]) delete rules[k]; else rules[k] = v;
+    }
+    save('rules', rules);
+    applyRules();
+    if (typeof req.body?.aiOn === 'boolean') { save('aiOff', !req.body.aiOn); setAi(req.body.aiOn); }
+    res.json(settingsView());
+  });
+
+  return { pickOffer, grantOffer };
+}
