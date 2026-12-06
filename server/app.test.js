@@ -327,7 +327,7 @@ test('admin dashboard needs the password and manages offers and settings', async
 });
 
 test('a character sends an offer once when asked, and only while it lasts', async () => {
-  const { call, close, base } = await client();
+  const { call, close, base, db } = await client();
   const admin = async (method, url, body) => {
     const res = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie: admin.cookie || '' }, body: body ? JSON.stringify(body) : undefined });
     const set = res.headers.get('set-cookie');
@@ -344,6 +344,12 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
     await call('POST', '/api/onboarding', { name: 'Sam', interests: ['sea'] });
     const match = (await call('POST', '/api/swipe', { characterId: 'soren', like: true })).body.match;
     await settle();
+    // Below Close, characters do not send gifts.
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'do you have a coupon for me?' });
+    await settle();
+    assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 0);
+    db.prepare('UPDATE matches SET score = 70').run();
+    db.prepare('UPDATE users SET energy = 20').run();
     await call('POST', `/api/chat/${match.id}/send`, { text: 'do you have a coupon for me?' });
     await settle();
     let offers = (await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer');
@@ -357,6 +363,18 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
     assert.equal((await admin('GET', '/admin-api/offers')).body.offers[0].granted, 1);
     assert.equal((await admin('GET', `/admin-api/offers/${offer.id}/grants`)).body.grants[0].name, 'Sam');
     assert.equal((await admin('GET', '/admin-api/overview')).body.offersSent, 1);
+
+    // One gift a month from a character: a second offer waits, until the limit is raised.
+    await admin('POST', '/admin-api/offers', { kind: 'coupon', title: 'Tea too', code: 'TEA-5', trigger: 'ask' });
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'any other voucher?' });
+    await settle();
+    assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 1);
+    assert.equal(RULES.giftsPerMonth, 1);
+    await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 2 } });
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'any other voucher?' });
+    await settle();
+    assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 2);
+    await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 1 } });
 
     const before = RULES.dailyGems;
     assert.equal((await admin('PUT', '/admin-api/settings', { rules: { dailyGems: 40 } })).body.rules.dailyGems, 40);

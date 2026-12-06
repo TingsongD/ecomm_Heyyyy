@@ -10,7 +10,7 @@ async function call(path, method = 'GET', body) {
 }
 
 const TABS = ['Overview', 'Offers', 'Users', 'Characters', 'Settings'];
-const TRIGGERS = { any: 'Any of these moments', level_up: 'When they reach a new level', date: 'After a date', ask: 'When they ask for one' };
+const TRIGGERS = { any: 'Any of these moments', level_up: 'When they reach a new level', date: 'After a date', ask: 'When they ask for one', chat: 'Unprompted, after a warm message' };
 const KINDS = { coupon: 'Coupon code', gift_card: 'Gift card' };
 const RULE_LABELS = {
   maxEnergy: 'Energy cap', regenMs: 'Energy refill time (ms per point)', startGems: 'Gems at sign-up', dailyGems: 'Daily gems',
@@ -19,6 +19,8 @@ const RULE_LABELS = {
   secondDateGems: 'Second date cost (gems)', keepsakeCost: 'Keepsake photo cost (gems)',
   pictureGap: 'Messages between unprompted pictures', userPicturesPerDay: 'Generated pictures per user per day',
   picturesPerDay: 'Generated pictures per day, everyone',
+  giftMinLevel: 'Lowest level for gifts (0 Strangers, 1 Acquainted, 2 Friends, 3 Close, 4 Inseparable)',
+  giftsPerMonth: 'Gifts each character may send a person per month (0 = none)',
 };
 const day = (ms) => (ms ? new Date(ms).toLocaleDateString() : '');
 

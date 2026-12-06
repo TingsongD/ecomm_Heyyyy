@@ -5,9 +5,10 @@ import { CHARACTERS, LEVELS } from './characters.js';
 const EDITABLE = {
   maxEnergy: 1, regenMs: 1000, startGems: 0, dailyGems: 0, levelUpGems: 0, refillCost: 0, unlockCost: 0, rekindleCost: 0,
   dateEnergy: 0, dateBonus: 0, secondDateGems: 0, keepsakeCost: 0, pictureGap: 1, userPicturesPerDay: 0, picturesPerDay: 0,
+  giftMinLevel: 0, giftsPerMonth: 0,
 };
 const CHARACTER_FIELDS = ['role', 'tagline', 'bio'];
-export const OFFER_TRIGGERS = ['level_up', 'date', 'ask', 'any'];
+export const OFFER_TRIGGERS = ['level_up', 'date', 'ask', 'chat', 'any'];
 const OFFER_KINDS = ['coupon', 'gift_card'];
 const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|deals?)\b/i;
 export const asksOffer = (text) => ASKS_OFFER.test(text || '');
@@ -40,8 +41,14 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     granted: q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(o.id).n,
   });
 
+  // Each character sends one person at most giftsPerMonth gifts in a calendar month (UTC), and none below giftMinLevel.
+  const monthStart = () => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
+  const mayGift = (userId, characterId) =>
+    q('SELECT COUNT(*) AS n FROM offer_grants WHERE user_id = ? AND character_id = ? AND at >= ?').get(userId, characterId, monthStart()).n < RULES.giftsPerMonth;
+
   /** A chat message carrying an offer this user has not had yet, or null. It is granted when delivered. */
-  function pickOffer(userId, level, trigger) {
+  function pickOffer(userId, characterId, level, trigger) {
+    if (level < RULES.giftMinLevel || !mayGift(userId, characterId)) return null;
     const rows = q(`SELECT o.* FROM offers o WHERE o.active = 1 AND o.min_level <= ? AND (o.trigger = ? OR o.trigger = 'any')
       AND (o.expires_at IS NULL OR o.expires_at > ?)
       AND NOT EXISTS (SELECT 1 FROM offer_grants g WHERE g.offer_id = o.id AND g.user_id = ?)
@@ -57,11 +64,12 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   }
 
   /** Records the grant; false when the offer ran out or this user already has it. */
-  function grantOffer(offerId, userId, matchId) {
+  function grantOffer(offerId, userId, matchId, characterId) {
+    if (!mayGift(userId, characterId)) return false;
     const o = q('SELECT * FROM offers WHERE id = ?').get(offerId);
     if (!o || !o.active || (o.expires_at && o.expires_at <= Date.now())) return false;
     if (o.max_grants && q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(offerId).n >= o.max_grants) return false;
-    return q('INSERT OR IGNORE INTO offer_grants (offer_id, user_id, match_id, at) VALUES (?, ?, ?, ?)').run(offerId, userId, matchId, Date.now()).changes > 0;
+    return q('INSERT OR IGNORE INTO offer_grants (offer_id, user_id, match_id, character_id, at) VALUES (?, ?, ?, ?, ?)').run(offerId, userId, matchId, characterId, Date.now()).changes > 0;
   }
 
   // --- sign-in -----------------------------------------------------------
@@ -162,9 +170,8 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     res.json({ offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(Number(req.params.id))) });
   });
   app.delete('/admin-api/offers/:id', (req, res) => {
-    // Codes already sent stay in those chats.
+    // Codes already sent stay in those chats, and still count against the monthly gift limit.
     q('DELETE FROM offers WHERE id = ?').run(Number(req.params.id));
-    q('DELETE FROM offer_grants WHERE offer_id = ?').run(Number(req.params.id));
     res.json({ ok: true });
   });
   app.get('/admin-api/offers/:id/grants', (req, res) => {

@@ -24,6 +24,10 @@ export const RULES = {
   secondDateGems: 12,
   keepsakeLevel: 4,
   keepsakeCost: 15,
+  // Characters send gift cards and coupon codes from this level up (3 is Close, the level above Friends),
+  // and each sends one person at most this many in a calendar month.
+  giftMinLevel: 3,
+  giftsPerMonth: 1,
   maxImageBytes: 2 * 1024 * 1024,
   // About two minutes of recorded speech.
   maxVoiceBytes: 2 * 1024 * 1024,
@@ -361,7 +365,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
           return stop();
         }
         // An offer that ran out while the character was typing is not sent.
-        if (msg.kind === 'offer' && !grantOffer(msg.meta.offerId, userId, matchId)) {
+        if (msg.kind === 'offer' && !grantOffer(msg.meta.offerId, userId, matchId, q('SELECT character_id FROM matches WHERE id = ?').get(matchId).character_id)) {
           i += 1;
           if (i < messages.length) return later(step, 300);
           emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
@@ -378,7 +382,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
         if (notes.length) pushWallet(userId);
         // A new level can come with a gift card or code from the admin's offers.
         if (notes.some((n) => n.includes(' are now ')) && !fresh.ended && !messages.some((x) => x.kind === 'offer')) {
-          const offer = pickOffer(userId, levelFor(fresh.score).level, 'level_up');
+          const offer = pickOffer(userId, fresh.character_id, levelFor(fresh.score).level, 'level_up');
           if (offer) messages.push(offer);
         }
         i += 1;
@@ -482,7 +486,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 
-    const offer = asksOffer(text) && plan.delta >= 0 ? pickOffer(req.user.id, levelFor(m.score).level, 'ask') : null;
+    // A gift comes when they ask for one, or unprompted after a warm message.
+    const busy = plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices);
+    const offer = plan.delta < 0 ? null
+      : asksOffer(text) ? pickOffer(req.user.id, c.id, levelFor(m.score).level, 'ask')
+        : plan.delta > 0 && !busy ? pickOffer(req.user.id, c.id, levelFor(m.score).level, 'chat') : null;
     if (choiceId == null && ai && (image || detectIntent(text) !== 'rude')) {
       const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
       // Her own messages since her last picture; none in view counts as long enough ago.
@@ -622,7 +630,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     res.json({ date: view, match: matchView(fresh), messages: systems.map(msgView), wallet: wallet(getUser(req.user.id)) });
     // The character brings the date up afterwards, the first time through.
     if (view.finished && !replay && !fresh.ended && !replying.has(m.id)) {
-      const offer = pickOffer(req.user.id, levelFor(fresh.score).level, 'date');
+      const offer = pickOffer(req.user.id, c.id, levelFor(fresh.score).level, 'date');
       deliver(m.id, [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])], 0, 2500);
     }
   });

@@ -61,5 +61,11 @@ export function openDb(file) {
     );
     CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, id);
   `);
+  if (!db.prepare('PRAGMA table_info(offer_grants)').all().some((c) => c.name === 'character_id')) {
+    db.exec(`ALTER TABLE offer_grants ADD COLUMN character_id TEXT;
+      UPDATE offer_grants SET character_id = (SELECT character_id FROM matches WHERE matches.id = offer_grants.match_id);`);
+  }
+  db.exec(`
+  `);
   return db;
 }
