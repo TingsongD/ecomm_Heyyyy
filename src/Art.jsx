@@ -290,8 +290,8 @@ export function Scene({ name }) {
 export const Icon = {
   bolt: (p) => <svg viewBox="0 0 24 24" width="16" height="16" {...p}><path d="M13 2L4 14h6l-1 8 9-12h-6z" fill="currentColor" /></svg>,
   gem: (p) => <svg viewBox="0 0 24 24" width="16" height="16" {...p}><path d="M6 3h12l4 6-10 12L2 9z" fill="currentColor" /></svg>,
-  heart: (p) => <svg viewBox="0 0 24 24" width="22" height="22" {...p}><path d="M12 21C5 15 2 12 2 8a5 5 0 0110-1 5 5 0 0110 1c0 4-3 7-10 13z" fill="currentColor" /></svg>,
-  x: (p) => <svg viewBox="0 0 24 24" width="22" height="22" {...p}><path d="M5 5l14 14M19 5L5 19" stroke="currentColor" strokeWidth="3" strokeLinecap="round" /></svg>,
+  heart: (p) => <svg viewBox="0 0 24 24" width="24" height="24" {...p}><path d="M12 20.5c-.4 0-.8-.1-1.100-.4C6.300 16.300 3 13.300 3 9.300 3 6.300 5.300 4 8.200 4c1.500 0 2.900.700 3.800 1.800C12.900 4.700 14.300 4 15.800 4 18.700 4 21 6.300 21 9.300c0 4-3.300 7-7.900 10.800-.3.300-.7.400-1.100.4z" fill="currentColor" /></svg>,
+  x: (p) => <svg viewBox="0 0 24 24" width="24" height="24" {...p}><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="3.200" strokeLinecap="round" fill="none" /></svg>,
   send: (p) => <svg viewBox="0 0 24 24" width="18" height="18" {...p}><path d="M3 20l19-8L3 4l3 8zM6 12h8" fill="currentColor" /></svg>,
   mic: (p) => <svg viewBox="0 0 24 24" width="20" height="20" {...p}><path d="M12 15a3 3 0 003-3V6a3 3 0 00-6 0v6a3 3 0 003 3zm5-3a5 5 0 01-10 0H5a7 7 0 006 6.9V22h2v-3.1A7 7 0 0019 12z" fill="currentColor" /></svg>,
   play: (p) => <svg viewBox="0 0 24 24" width="18" height="18" {...p}><path d="M7 4l13 8-13 8z" fill="currentColor" /></svg>,
@@ -301,9 +301,19 @@ export const Icon = {
   cards: (p) => <svg viewBox="0 0 24 24" width="18" height="18" {...p}><path d="M7 3h13v15H7zM4 6v15h13" fill="none" stroke="currentColor" strokeWidth="2" /></svg>,
   logo: (p) => (
     <svg viewBox="0 0 512 512" width="28" height="28" {...p}>
-      <rect width="512" height="512" rx="112" fill="#2b2024" />
-      <path d="M72 256c46-120 92-120 138 0s92 120 138 0 46-60 92-60" fill="none" stroke="#c2a06a" strokeWidth="44" strokeLinecap="round" />
-      <circle cx="440" cy="196" r="30" fill="#f8f4ee" />
+      <rect width="512" height="512" rx="112" fill="#202020" />
+      <path d="M72 256c46-120 92-120 138 0s92 120 138 0 46-60 92-60" fill="none" stroke="#ffc629" strokeWidth="44" strokeLinecap="round" />
+      <circle cx="440" cy="196" r="30" fill="#ffffff" />
     </svg>
   ),
 };
+
+/** A headline whose words rise in one after another. */
+export function Rise({ children }) {
+  const words = String(children).split(' ');
+  return (
+    <span className="rise" aria-label={String(children)}>
+      {words.map((w, i) => <span key={i} aria-hidden="true" style={{ '--i': i }}>{w}{i < words.length - 1 ? '\u00a0' : ''}</span>)}
+    </span>
+  );
+}
