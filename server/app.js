@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { MORE } from './more.js';
-import { CHARACTERS, INTERESTS, LEVELS, byId, levelFor, publicCharacter } from './characters.js';
+import { CHARACTERS, INTERESTS, LEVELS, byId, firstName, levelFor, publicCharacter } from './characters.js';
 import { planReply, typingEta, detectIntent } from './engine.js';
 import { envAi } from './ai.js';
 import { setupAdmin, asksOffer } from './admin.js';
@@ -349,7 +349,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const before = levelFor(m.score);
     const score = Math.max(0, Math.min(100, m.score + delta));
     const after = levelFor(score);
-    const first = byId[m.character_id].name.split(' ')[0];
+    const first = firstName(byId[m.character_id]);
     const notes = [];
     let ended = m.ended;
     if (after.level > before.level) {
@@ -594,7 +594,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (!m.ended) return res.status(409).json({ error: 'This chat is still going.' });
     if (!spendGems(req.user, RULES.rekindleCost)) return res.status(402).json({ error: 'Not enough gems.' });
     q('UPDATE matches SET ended = 0, score = 10 WHERE id = ?').run(m.id);
-    const first = byId[m.character_id].name.split(' ')[0];
+    const first = firstName(byId[m.character_id]);
     const note = insertMessage(m.id, 'system', 'system', `You reached out again. ${first} is willing to start over.`);
     const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
     res.json({ match: matchView(fresh), message: msgView(note), wallet: wallet(getUser(req.user.id)) });
@@ -687,7 +687,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (view.finished) {
       // Replays are for the story; only the first run moves the relationship.
       const gain = replay ? 0 : d.gained + RULES.dateBonus;
-      const first = c.name.split(' ')[0];
+      const first = firstName(c);
       const notes = [`You went on a date with ${first}: ${dt.title}.`, ...(gain ? applyDelta(m.id, gain) : [])];
       systems = notes.map((n) => insertMessage(m.id, 'system', 'system', n));
       view.gained = gain;

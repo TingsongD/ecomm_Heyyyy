@@ -96,7 +96,7 @@ export default function Discover({ interests, onMatched, notify }) {
               {x > STAMP && <span className="stamp like">Like</span>}
               {x < -STAMP && <span className="stamp pass">Pass</span>}
               <div className="card-info">
-                <h2>{top.name.split(' ')[0]}, {top.age}</h2>
+                <h2>{(top.callName || top.name.split(' ')[0])}, {top.age}</h2>
                 <p>{top.role}</p>
               </div>
             </article>
@@ -104,7 +104,7 @@ export default function Discover({ interests, onMatched, notify }) {
               <button className="round pass" onClick={() => swipe(false)} aria-label="Pass"><Icon.x /></button>
               <button className="round like" onClick={() => swipe(true)} aria-label="Like"><Icon.heart /></button>
             </div>
-            {lastPass && <button className="link undo" onClick={undo}>Undo pass on {lastPass.name.split(' ')[0]}</button>}
+            {lastPass && <button className="link undo" onClick={undo}>Undo pass on {(lastPass.callName || lastPass.name.split(' ')[0])}</button>}
           </div>
 
           <section className="about">
@@ -130,7 +130,7 @@ export default function Discover({ interests, onMatched, notify }) {
         <div className="empty">
           <h2><Rise>That's everyone, for now.</Rise></h2>
           <p className="muted">Your matches are waiting in Chats.</p>
-          {lastPass && <button className="btn" onClick={undo}>Undo pass on {lastPass.name.split(' ')[0]}</button>}
+          {lastPass && <button className="btn" onClick={undo}>Undo pass on {(lastPass.callName || lastPass.name.split(' ')[0])}</button>}
           {passed > 0 && (
             <button className="btn" onClick={() => api('/deck/reshuffle', {}).then(() => { setLastPass(null); load(); }).catch((e) => notify(e.message))}>See the ones you passed again</button>
           )}
@@ -141,8 +141,8 @@ export default function Discover({ interests, onMatched, notify }) {
         <Dialog label="New match" className="match-modal" onClose={() => setMatched(null)}>
             <Avatar look={matched.character.look} photo={matched.character.photos[0]} size={120} />
             <p className="eyebrow">It's a match</p>
-            <h2><Rise>{`You and ${matched.character.name.split(' ')[0]} are on the same wavelength.`}</Rise></h2>
-            <p className="muted">{matched.character.name.split(' ')[0]} is already typing. Your move.</p>
+            <h2><Rise>{`You and ${(matched.character.callName || matched.character.name.split(' ')[0])} are on the same wavelength.`}</Rise></h2>
+            <p className="muted">{(matched.character.callName || matched.character.name.split(' ')[0])} is already typing. Your move.</p>
             <div className="row">
               <button className="btn" onClick={() => setMatched(null)}>Keep swiping</button>
               <button className="btn primary" data-autofocus onClick={() => { onMatched(matched, true); setMatched(null); }}>Say hi</button>

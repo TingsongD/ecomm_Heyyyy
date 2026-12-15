@@ -1,7 +1,8 @@
 // Model-written replies, generated pictures, and voice messages heard and spoken, through an OpenAI-compatible API.
 // Everything here returns null on failure so the scripted engine takes over.
 import fs from 'node:fs';
-import { byId } from './characters.js';
+import { byId, firstName } from './characters.js';
+import { CLASSICS } from './classics/index.js';
 
 // How each character looks in their profile photos (public/people), which were generated from these lines.
 export const APPEARANCE = {
@@ -12,6 +13,7 @@ export const APPEARANCE = {
   priya: 'a woman of about 30 with brown skin, black hair in a bun, small earrings and a purple top',
   soren: 'a man of about 34 with fair skin, short sandy hair, light stubble, a navy captain’s cap and a navy jacket',
 };
+Object.assign(APPEARANCE, CLASSICS.APPEARANCE);
 
 const base = () => process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
 
@@ -47,7 +49,7 @@ async function reply(characterId, history, { levelName, userName, mayPhoto, offe
     '"mood" is how their last message made you feel about them, from -4 (hurt or put off) through 0 (neutral, filler or small talk) to 3 (genuinely moved or delighted); most messages are 0 or 1. ' +
     '"photo" is a one-sentence description of the picture you send ' +
     '(what is in it and where), written about yourself in the third person if you are in it; null for no picture. ' +
-    `When they ask for a selfie or a picture of you, "photo" must say that ${c.name.split(' ')[0]} is in the frame, face visible.`;
+    `When they ask for a selfie or a picture of you, "photo" must say that ${firstName(c)} is in the frame, face visible.`;
   const messages = history.map((m) => {
     if (m.sender !== 'user') return { role: 'assistant', content: JSON.stringify({ reply: m.text, photo: null, mood: 0 }) };
     if (!m.image) return { role: 'user', content: m.text };
@@ -83,7 +85,7 @@ const people = new URL('../public/people/', import.meta.url);
  */
 async function picture(characterId, description) {
   const c = byId[characterId];
-  const first = c.name.split(' ')[0];
+  const first = firstName(c);
   const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2';
   const prompt =
     `${description} A candid phone snapshot sent in a chat by ${first}, ${c.role.toLowerCase()}. ` +
@@ -136,6 +138,7 @@ async function transcribe(mime, data) {
 
 // Each character always speaks in the same voice.
 const VOICES = { juno: 'coral', mateo: 'ash', wren: 'shimmer', dax: 'echo', priya: 'sage', soren: 'onyx' };
+Object.assign(VOICES, CLASSICS.VOICES);
 
 /** Returns { mime, data: Buffer } with the text spoken by the character, or null. */
 async function speak(characterId, text) {
@@ -149,7 +152,9 @@ async function speak(characterId, text) {
         model: process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts',
         voice: VOICES[characterId],
         input: text,
-        instructions: `Speak as ${c.name}, ${c.age}, ${c.role.toLowerCase()}, leaving a relaxed, warm voice message for someone they like.`,
+        instructions:
+          CLASSICS.TTS_INSTRUCTIONS[characterId] ||
+          `Speak as ${c.name}, ${c.age}, ${c.role.toLowerCase()}, leaving a relaxed, warm voice message for someone they like.`,
         response_format: 'mp3',
       }),
     });
