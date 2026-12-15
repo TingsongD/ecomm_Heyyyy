@@ -504,6 +504,8 @@ function Offer({ msg }) {
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
+      // Copies are counted per offer, so a brand can be shown how many people took the code.
+      api(`/messages/${msg.id}/copied`, {}).catch(() => {});
       setTimeout(() => setCopied(false), 1800);
     } catch { /* The code stays selectable. */ }
   };
