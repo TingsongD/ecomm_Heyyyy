@@ -1,0 +1,148 @@
+// What the iPhone and Android apps need from the server, kept apart from the game itself:
+// - CORS for the apps' own origins, since they load the web build from inside the app and call this API from there;
+// - a sign-in token sent as a header (the apps cannot rely on a cookie from another origin);
+// - deleting all of a person's data, reporting a reply, the AI-sharing choice, and push notification tokens.
+import crypto from 'node:crypto';
+
+// capacitor://localhost is the iPhone app, https://localhost the Android app. APP_ORIGINS adds more, comma separated.
+const APP_ORIGINS = ['capacitor://localhost', 'https://localhost', 'http://localhost', 'ionic://localhost'];
+export const TOKEN_HEADER = 'X-WL-Token';
+export const REPORT_REASONS = ['sexual', 'hateful', 'violent', 'self_harm', 'minor', 'scam', 'other'];
+// Counts that cap usage for everyone stay when a person deletes their data, under an anonymous id.
+const KEEP_COUNTS = new Set(['picture_log', 'offer_grants', 'ai_log']);
+
+/** The person's id from an `Authorization: Bearer` header, if it is well formed. */
+export function bearer(req) {
+  const m = /^Bearer ([a-f0-9]{32})$/.exec(req.headers.authorization || '');
+  return m?.[1] || null;
+}
+
+export function mobileCors(app, extra = process.env.APP_ORIGINS) {
+  const allowed = new Set([...APP_ORIGINS, ...String(extra || '').split(',').map((s) => s.trim()).filter(Boolean)]);
+  app.use(['/api', '/privacy', '/terms'], (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowed.has(origin)) {
+      res.set({
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+        'Access-Control-Expose-Headers': TOKEN_HEADER,
+        'Access-Control-Max-Age': '600',
+        Vary: 'Origin',
+      });
+      if (req.method === 'OPTIONS') return res.status(204).end();
+    }
+    next();
+  });
+}
+
+export function migrateMobile(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS push_tokens (
+      token TEXT PRIMARY KEY, user_id TEXT NOT NULL, platform TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS push_tokens_user ON push_tokens (user_id);
+    CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT, message_id INTEGER, character_id TEXT, reason TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+      text TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  // 1: a model may write replies, read pictures and hear voice messages for this person. Existing people keep it on.
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'ai_ok')) {
+    db.exec('ALTER TABLE users ADD COLUMN ai_ok INTEGER NOT NULL DEFAULT 1');
+  }
+}
+
+/** Deletes everything stored for one person. */
+export function deleteUser(db, userId) {
+  const q = (sql) => db.prepare(sql);
+  const anon = `deleted-${crypto.randomBytes(8).toString('hex')}`;
+  q('DELETE FROM messages WHERE match_id IN (SELECT id FROM matches WHERE user_id = ?)').run(userId);
+  // Every table with a user_id column, including ones added later.
+  const tables = q("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name)
+    .filter((t) => t !== 'users' && q(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'user_id'));
+  for (const t of tables) {
+    if (KEEP_COUNTS.has(t)) q(`UPDATE ${t} SET user_id = ? WHERE user_id = ?`).run(anon, userId);
+    else if (t === 'reports') q('UPDATE reports SET user_id = NULL WHERE user_id = ?').run(userId);
+    else q(`DELETE FROM ${t} WHERE user_id = ?`).run(userId);
+  }
+  q('DELETE FROM users WHERE id = ?').run(userId);
+}
+
+export function setupMobile(app, db, { push, hasStream, byId }) {
+  const q = (sql) => db.prepare(sql);
+  const recent = new Map(); // userId -> report times, to stop floods
+
+  app.post('/api/settings', (req, res) => {
+    if (typeof req.body.aiOk === 'boolean') q('UPDATE users SET ai_ok = ? WHERE id = ?').run(req.body.aiOk ? 1 : 0, req.user.id);
+    res.json({ aiOk: !!q('SELECT ai_ok FROM users WHERE id = ?').get(req.user.id).ai_ok });
+  });
+
+  app.delete('/api/me', (req, res) => {
+    deleteUser(db, req.user.id);
+    res.setHeader('Set-Cookie', 'wl_uid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
+    res.json({ ok: true });
+  });
+
+  app.post('/api/reports', (req, res) => {
+    const reason = String(req.body.reason || '');
+    if (!REPORT_REASONS.includes(reason)) return res.status(400).json({ error: 'Pick a reason.' });
+    const times = (recent.get(req.user.id) || []).filter((t) => t > Date.now() - 3600000);
+    if (times.length >= 20) return res.status(429).json({ error: 'Too many reports this hour. Try again later.' });
+    const row = q(`SELECT g.id, g.text, m.character_id FROM messages g JOIN matches m ON m.id = g.match_id
+      WHERE g.id = ? AND m.user_id = ? AND g.sender = 'character'`).get(Number(req.body.messageId), req.user.id);
+    if (!row) return res.status(404).json({ error: 'No such message.' });
+    q('INSERT INTO reports (user_id, message_id, character_id, reason, note, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      req.user.id, row.id, row.character_id, reason, String(req.body.note || '').slice(0, 500), row.text, Date.now());
+    recent.set(req.user.id, [...times, Date.now()]);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push', (req, res) => {
+    const token = String(req.body.token || '');
+    const platform = req.body.platform;
+    if (!/^[\w:.-]{16,4096}$/.test(token) || !['ios', 'android'].includes(platform)) return res.status(400).json({ error: 'That device token is not valid.' });
+    q('INSERT OR REPLACE INTO push_tokens (token, user_id, platform, created_at) VALUES (?, ?, ?, ?)').run(token, req.user.id, platform, Date.now());
+    res.json({ ok: true, enabled: !!push?.[platform] });
+  });
+  app.delete('/api/push', (req, res) => {
+    q('DELETE FROM push_tokens WHERE user_id = ? AND token = ?').run(req.user.id, String(req.body?.token || ''));
+    res.json({ ok: true });
+  });
+
+  // Admin: what people reported.
+  app.get('/admin-api/reports', (req, res) => {
+    res.json({ reports: q('SELECT * FROM reports ORDER BY resolved, id DESC LIMIT 500').all().map((r) => ({ ...r, character: byId[r.character_id]?.name || r.character_id })) });
+  });
+  app.post('/admin-api/reports/:id/resolve', (req, res) => {
+    q('UPDATE reports SET resolved = 1 WHERE id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+
+  // A character's message reaches the phone as a notification when the app is not open.
+  // Several messages in a row make one notification per chat a minute.
+  const lastSent = new Map();
+  function notify(userId, data) {
+    if (!push || hasStream(userId) || !data?.messages?.length) return;
+    const msg = data.messages.find((m) => m.sender === 'character');
+    if (!msg) return;
+    const key = `${userId}:${data.matchId}`;
+    if (Date.now() - (lastSent.get(key) || 0) < 60000) return;
+    lastSent.set(key, Date.now());
+    const name = (data.match?.character?.name || 'Someone').split(' ')[0];
+    const body = msg.kind === 'image' ? 'Sent you a picture' : msg.kind === 'voice' ? 'Sent you a voice message'
+      : msg.kind === 'postcard' ? 'Sent you a photo' : msg.kind === 'offer' ? 'Sent you a gift' : String(msg.text || '').slice(0, 140);
+    const unread = q(`SELECT COUNT(*) AS n FROM messages g JOIN matches m ON m.id = g.match_id
+      WHERE m.user_id = ? AND g.sender = 'character' AND g.seen = 0`).get(userId).n;
+    for (const t of q('SELECT token, platform FROM push_tokens WHERE user_id = ?').all(userId)) {
+      const sender = push[t.platform];
+      if (!sender) continue;
+      sender.send(t.token, { title: name, body, badge: unread, data: { matchId: data.matchId } }).then((r) => {
+        if (r.gone) q('DELETE FROM push_tokens WHERE token = ?').run(t.token);
+        else if (!r.ok) console.warn(`Push to ${t.platform} failed: ${r.status || ''} ${r.reason || ''}`);
+      });
+    }
+  }
+  return { notify };
+}

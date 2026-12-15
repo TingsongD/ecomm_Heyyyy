@@ -4,6 +4,9 @@ import { Avatar, Icon, Rise } from './Art.jsx';
 import Discover from './Discover.jsx';
 import Chat from './Chat.jsx';
 import Dialog from './Dialog.jsx';
+import { openEvents } from './events.js';
+import { onView } from './media.js';
+import { isNative, SITE, PUSH_ENABLED, platform, hideSplash, onBackButton, onAppState, setupPush, clearBadge, clearToken, openPage, haptic } from './native.js';
 
 /** The screen lives in the address (#/discover, #/chat/12, #/chat/12/profile) so reload, Back and Forward keep it. */
 function readView() {
@@ -26,11 +29,15 @@ function Onboarding({ interests, onDone }) {
   const [name, setName] = useStored('wl-name', '');
   const [picked, setPicked] = useStored('wl-interests', []);
   const [error, setError] = useState('');
+  // The apps ask for an adult and for a clear yes before anything is shared with the AI model.
+  const [adult, setAdult] = useState(false);
+  const [aiOk, setAiOk] = useState(null);
+  const ready = name.trim() && (!isNative || (adult && aiOk !== null));
   const toggle = (i) => setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i]));
   const submit = async (e) => {
     e.preventDefault();
     try {
-      onDone((await api('/onboarding', { name, interests: picked })).me);
+      onDone((await api('/onboarding', { name, interests: picked, ...(isNative ? { aiOk } : {}) })).me);
     } catch (err) {
       setError(err.message);
     }
@@ -53,9 +60,29 @@ function Onboarding({ interests, onDone }) {
             </button>
           ))}
         </div>
+        {isNative && (
+          <>
+            <fieldset className="consent">
+              <legend>Who writes the replies?</legend>
+              <p className="muted small">
+                The characters are fictional and their replies are written by software. With AI replies on, what you send them
+                (messages, pictures and voice messages) goes to our AI provider, OpenAI, to write each reply. Without it, they answer
+                from a script and cannot see pictures or hear voice messages. You can change this any time in Settings.
+              </p>
+              <div className="row">
+                <button type="button" className={`chip ${aiOk === true ? 'on' : ''}`} aria-pressed={aiOk === true} onClick={() => setAiOk(true)}>Allow AI replies</button>
+                <button type="button" className={`chip ${aiOk === false ? 'on' : ''}`} aria-pressed={aiOk === false} onClick={() => setAiOk(false)}>Scripted replies only</button>
+              </div>
+            </fieldset>
+            <label className="check">
+              <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
+              <span>I am 18 or older and agree to the <a href={`${SITE}/terms.html`} onClick={(e) => { e.preventDefault(); openPage(`${SITE}/terms.html`); }}>terms</a> and <a href={`${SITE}/privacy.html`} onClick={(e) => { e.preventDefault(); openPage(`${SITE}/privacy.html`); }}>privacy policy</a>.</span>
+            </label>
+          </>
+        )}
         {error && <p className="error">{error}</p>}
-        <button className="btn primary big" disabled={!name.trim()}>Let's go</button>
-        <p className="muted small hint">{name.trim() ? 'Interests are optional.' : 'Enter a name to continue. Interests are optional.'}</p>
+        <button className="btn primary big" disabled={!ready}>Let's go</button>
+        <p className="muted small hint">{ready ? 'Interests are optional.' : isNative && name.trim() ? 'Choose how replies are written and confirm you are 18 or older.' : 'Enter a name to continue. Interests are optional.'}</p>
       </form>
     </main>
   );
@@ -113,6 +140,11 @@ export default function App() {
   const [confirming, setConfirming] = useState(false);
   const [typing, setTyping] = useState({});
   const [toast, setToast] = useState('');
+  const [settings, setSettings] = useState(false);
+  const [viewing, setViewing] = useState(null);
+  const [offline, setOffline] = useState(false);
+  // The apps pause the live stream in the background, so new messages arrive as notifications instead.
+  const [foreground, setForeground] = useState(true);
   const chatRef = useRef(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -143,7 +175,8 @@ export default function App() {
     });
   }, []);
 
-  useEffect(() => {
+  const start = useCallback(() => {
+    setOffline(false);
     api('/me').then((d) => {
       setBoot(d);
       setMe(d.me);
@@ -155,13 +188,28 @@ export default function App() {
       const at = readView();
       const known = at.name === 'discover' || (at.name === 'chat' && d.matches.some((m) => m.id === at.id));
       if (!known) setView(d.matches.length ? { name: 'chat', id: d.matches[0].id } : { name: 'discover' }, true);
-    });
+    }).catch(() => setOffline(true)).finally(hideSplash);
   }, []);
+  useEffect(() => { start(); }, [start]);
+
+  // Native: Android's Back button, the app going to the background, tapped notifications and the full-screen viewer.
+  useEffect(() => {
+    const undo = [onBackButton(), onAppState((on) => { setForeground(on); if (on) clearBadge(); }), Promise.resolve(onView(setViewing))];
+    return () => undo.forEach((p) => p.then((f) => f?.()));
+  }, []);
+  const hasMatch = matches.length > 0;
+  useEffect(() => {
+    // Asked once they have someone who may write to them.
+    if (!PUSH_ENABLED || !me?.onboarded || !hasMatch) return undefined;
+    const off = setupPush((token) => api('/push', { token, platform }), (id) => setView({ name: 'chat', id }));
+    return () => { off.then((f) => f()); };
+  }, [me?.onboarded, hasMatch]);
 
   // Live events, with polling as a fallback when the stream is down.
   useEffect(() => {
-    if (!me?.onboarded) return undefined;
-    const es = new EventSource('/api/events');
+    if (!me?.onboarded || !foreground) return undefined;
+    if (isNative) { loadMatches().catch(() => {}); chatRef.current?.reload(); }
+    const es = openEvents();
     es.addEventListener('typing', (e) => {
       const { matchId } = JSON.parse(e.data);
       setTyping((t) => ({ ...t, [matchId]: true }));
@@ -176,14 +224,26 @@ export default function App() {
     es.addEventListener('read', (e) => chatRef.current?.onRead(JSON.parse(e.data).matchId));
     es.addEventListener('wallet', (e) => setWallet(JSON.parse(e.data)));
     const poll = setInterval(() => {
-      if (es.readyState !== EventSource.OPEN) {
+      if (!es.open) {
         loadMatches();
         chatRef.current?.reload();
       }
     }, 4000);
     return () => { es.close(); clearInterval(poll); };
-  }, [me?.onboarded]);
+  }, [me?.onboarded, foreground]);
 
+  if (offline) {
+    return (
+      <main className="onboard">
+        <div className="onboard-card">
+          <div className="brand brand-lg"><Icon.logo width="44" height="44" /> Wavelength</div>
+          <h1>Can't reach Wavelength</h1>
+          <p className="muted">Check your connection and try again.</p>
+          <button className="btn primary big" onClick={start}>Try again</button>
+        </div>
+      </main>
+    );
+  }
   if (!boot || !me) return <div className="splash"><Icon.logo width="56" height="56" /></div>;
   if (!me.onboarded) return <Onboarding interests={boot.interests} onDone={setMe} />;
 
@@ -238,7 +298,10 @@ export default function App() {
           <Wallet wallet={w} rules={boot.rules} onWallet={setWallet} notify={notify} />
           <footer className="side-foot">
             <span>Hi, {me.name}</span>
-            <button className="link" onClick={() => { setMenu(false); setConfirming(true); }}>Start over</button>
+            <span className="foot-links">
+              <button className="link" onClick={() => { setMenu(false); setSettings(true); }}>Settings</button>
+              <button className="link" onClick={() => { setMenu(false); setConfirming(true); }}>Start over</button>
+            </span>
           </footer>
         </div>
       </aside>
@@ -269,6 +332,7 @@ export default function App() {
           interests={me.interests}
           onMatched={(match, open) => {
             upsertMatch(match);
+            haptic();
             if (open) setView({ name: 'chat', id: match.id });
           }}
         />
@@ -283,7 +347,77 @@ export default function App() {
           </div>
         </Dialog>
       )}
+      {settings && <Settings me={me} onMe={setMe} notify={notify} onClose={() => setSettings(false)} />}
+      {viewing && (
+        <div className="viewer" role="dialog" aria-modal="true" aria-label={viewing.alt} onClick={() => setViewing(null)}>
+          <img src={viewing.src} alt={viewing.alt} />
+          <button className="btn small viewer-close" aria-label="Close picture" onClick={() => setViewing(null)}><Icon.x width="18" height="18" /></button>
+        </div>
+      )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
+  );
+}
+
+/** Privacy and data: the AI choice, the policies, and deleting everything. */
+function Settings({ me, onMe, notify, onClose }) {
+  const [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const page = (path) => (e) => { e.preventDefault(); openPage(`${SITE}${path}`); };
+  const setAi = (aiOk) => api('/settings', { aiOk }).then((d) => onMe((m) => ({ ...m, aiOk: d.aiOk }))).catch((e) => notify(e.message));
+  const erase = async () => {
+    setBusy(true);
+    try {
+      await api('/me', undefined, 'DELETE');
+      await clearToken();
+      sessionStorage.clear();
+      window.location.hash = '';
+      window.location.reload();
+    } catch (e) {
+      notify(e.message);
+      setBusy(false);
+    }
+  };
+  if (deleting) {
+    return (
+      <Dialog label="Delete my data" className="match-modal" onClose={onClose}>
+        <h2>Delete all your data?</h2>
+        <p className="muted">This deletes your name, matches, chats, pictures, voice messages, energy and gems for good. It cannot be undone.</p>
+        <div className="row">
+          <button className="btn" data-autofocus onClick={() => setDeleting(false)}>Keep my data</button>
+          <button className="btn danger" disabled={busy} onClick={erase}>Delete everything</button>
+        </div>
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog label="Settings" className="settings-modal" onClose={onClose}>
+      <h2>Settings</h2>
+      <section className="setting">
+        <h3>AI replies</h3>
+        <p className="muted small">
+          On: what you send the characters (messages, pictures and voice messages) goes to our AI provider, OpenAI, to write their replies.
+          Off: they answer from a script and cannot see pictures or hear voice messages.
+        </p>
+        <div className="row">
+          <button className={`chip ${me.aiOk ? 'on' : ''}`} aria-pressed={!!me.aiOk} onClick={() => setAi(true)}>On</button>
+          <button className={`chip ${!me.aiOk ? 'on' : ''}`} aria-pressed={!me.aiOk} onClick={() => setAi(false)}>Off</button>
+        </div>
+      </section>
+      {isNative && (
+        <section className="setting">
+          <h3>Notifications</h3>
+          <p className="muted small">New messages arrive as notifications while the app is closed. Turn them on or off in your phone's settings for Wavelength.</p>
+        </section>
+      )}
+      <section className="setting">
+        <h3>Privacy</h3>
+        <p className="small">
+          <a href={`${SITE}/privacy.html`} onClick={page('/privacy.html')}>Privacy policy</a> · <a href={`${SITE}/terms.html`} onClick={page('/terms.html')}>Terms</a>
+        </p>
+        <button className="btn danger small" onClick={() => setDeleting(true)}>Delete my data</button>
+      </section>
+      <div className="row"><button className="btn" data-autofocus onClick={onClose}>Done</button></div>
+    </Dialog>
   );
 }

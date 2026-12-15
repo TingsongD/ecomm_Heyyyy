@@ -1,5 +1,7 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { api } from './api.js';
+import { useMedia, viewPicture } from './media.js';
+import { copyText } from './native.js';
 import Dialog from './Dialog.jsx';
 import { Avatar, Icon, Photos, Scene } from './Art.jsx';
 
@@ -32,10 +34,12 @@ async function shrink(file, max = 1280) {
 }
 
 function Picture({ msg }) {
+  const src = useMedia(msg.meta.media);
+  const alt = msg.sender === 'user' ? 'Picture you sent' : 'Picture they sent';
   return (
     <figure className="picture">
-      <a href={`/api/media/${msg.meta.media}`} target="_blank" rel="noreferrer">
-        <img src={`/api/media/${msg.meta.media}`} alt={msg.sender === 'user' ? 'Picture you sent' : 'Picture they sent'} loading="lazy" />
+      <a href={src || undefined} target="_blank" rel="noreferrer" onClick={(e) => viewPicture(e, src, alt)}>
+        {src ? <img src={src} alt={alt} loading="lazy" /> : <span className="picture-wait" role="img" aria-label={alt} />}
       </a>
       {msg.text && <figcaption>{msg.text}</figcaption>}
     </figure>
@@ -47,6 +51,7 @@ const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStar
 /** A voice message: a play button, and the words said in it. */
 function Voice({ msg }) {
   const ref = useRef(null);
+  const src = useMedia(msg.meta.media);
   const [playing, setPlaying] = useState(false);
   const [length, setLength] = useState(null);
   const who = msg.sender === 'user' ? 'your' : 'their';
@@ -54,7 +59,7 @@ function Voice({ msg }) {
     <div className="bubble voice">
       <audio
         ref={ref}
-        src={`/api/media/${msg.meta.media}`}
+        src={src || undefined}
         preload="metadata"
         onLoadedMetadata={(e) => Number.isFinite(e.target.duration) && setLength(e.target.duration)}
         onPlay={() => setPlaying(true)}
@@ -200,6 +205,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
   const [date, setDate] = useState(null);
+  const [reporting, setReporting] = useState(false);
   const panel = sub === 'profile';
   const setPanel = (open) => onSub(open ? 'profile' : null);
   const endRef = useRef(null);
@@ -347,6 +353,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             <p className="muted">{typing ? 'typing…' : c.role}</p>
           </div>
           <span className="level-pill">{lvl.name}</span>
+          <button className="btn small icon-btn" aria-label={`Report a reply from ${first}`} title="Report a reply" onClick={() => setReporting(true)}><Icon.flag /></button>
           <button className="btn small panel-toggle" aria-expanded={panel} onClick={() => setPanel(!panel)}>{panel ? 'Close' : 'Profile'}</button>
         </header>
 
@@ -491,6 +498,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
       </aside>
 
       {date && <DateModal match={match} date={date} onChoose={chooseDate} onClose={closeDate} />}
+      {reporting && <ReportDialog name={first} messages={messages} notify={notify} onClose={() => setReporting(false)} />}
     </main>
   );
 });
@@ -502,7 +510,7 @@ function Offer({ msg }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(code);
+      await copyText(code);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch { /* The code stays selectable. */ }
@@ -522,5 +530,59 @@ function Offer({ msg }) {
         {expiresAt && <small className="muted">Use by {new Date(expiresAt).toLocaleDateString()}</small>}
       </div>
     </>
+  );
+}
+
+const REASONS = [
+  ['sexual', 'Sexual or explicit'], ['hateful', 'Hateful or harassing'], ['violent', 'Violent or threatening'],
+  ['self_harm', 'Encourages self-harm'], ['minor', 'Involves a minor'], ['scam', 'Spam or a scam'], ['other', 'Something else'],
+];
+
+/** Reporting a reply the character wrote. Reports go to the admin dashboard. */
+function ReportDialog({ name, messages, notify, onClose }) {
+  const theirs = messages.filter((m) => m.sender === 'character' && m.kind !== 'system').slice(-8).reverse();
+  const [pick, setPick] = useState(theirs[0]?.id ?? null);
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const label = (m) => m.text || (m.kind === 'image' ? 'A picture' : m.kind === 'postcard' ? 'A photo' : m.kind === 'offer' ? `Gift: ${m.meta.title}` : 'A message');
+  const send = async () => {
+    setBusy(true);
+    try {
+      await api('/reports', { messageId: pick, reason, note });
+      notify('Thanks. We will look at it.');
+      onClose();
+    } catch (e) {
+      notify(e.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog label={`Report a reply from ${name}`} className="report-modal" onClose={onClose}>
+      <h2>Report a reply</h2>
+      <p className="muted">Replies are written by a computer and can get things wrong. Tell us which one crossed a line.</p>
+      {theirs.length === 0 ? <p>{name} has not written anything yet.</p> : (
+        <fieldset className="report-list">
+          <legend>Which reply?</legend>
+          {theirs.map((m) => (
+            <label key={m.id} className="report-item">
+              <input type="radio" name="msg" checked={pick === m.id} onChange={() => setPick(m.id)} />
+              <span>{label(m)}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <label htmlFor="report-reason">What is wrong with it?</label>
+      <select id="report-reason" value={reason} onChange={(e) => setReason(e.target.value)}>
+        <option value="">Pick a reason</option>
+        {REASONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+      </select>
+      <label htmlFor="report-note">Anything else? <span className="muted">Optional</span></label>
+      <textarea id="report-note" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="row">
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn primary" disabled={!pick || !reason || busy} onClick={send}>Send report</button>
+      </div>
+    </Dialog>
   );
 }

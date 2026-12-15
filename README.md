@@ -15,6 +15,10 @@ Data is stored in SQLite at `DATA_DIR/wavelength.db` (default `./data`). Require
 
 Replies are scripted per character by default. Set `OPENAI_API_KEY` to have an OpenAI-compatible model write them instead: it also reads pictures the user sends, hears voice messages and answers them out loud (`OPENAI_STT_MODEL`, default `gpt-4o-mini-transcribe`; `OPENAI_TTS_MODEL`, default `gpt-4o-mini-tts`), and lets characters send generated pictures of their own, made from their first profile photo (`public/people`, regenerate with `node scripts/make-portraits.mjs`) so they show the same person. Optional: `OPENAI_BASE_URL`, `OPENAI_MODEL` (default `gpt-4o-mini`, must accept images) and `OPENAI_IMAGE_MODEL` (default `gpt-image-2`). Without a key, pictures can still be sent, and the character asks about them instead of describing them.
 
+## Phone apps
+
+Android and iOS apps are built from the same code with Capacitor. See [docs/MOBILE.md](docs/MOBILE.md) for building, signing, push notifications, hosting and store review notes.
+
 ## Admin dashboard and offers
 
 Set `ADMIN_PASSWORD` to switch on the dashboard at `/admin` (it stays off without one). It shows usage, and manages users (gems, energy, delete), characters (role, tagline, bio, hide from Discover), the energy, gem and picture limits, the AI on/off switch, and the offers database.
