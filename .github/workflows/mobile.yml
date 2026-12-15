@@ -131,7 +131,7 @@ jobs:
       - name: Start the server
         run: |
           DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://localhost:3000/api/me >/dev/null && break; sleep 1; done
+          for i in $(seq 1 30); do curl -sf http://localhost:3000/privacy.html >/dev/null && break; sleep 1; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -146,6 +146,13 @@ jobs:
             adb exec-out screencap -p > android-screenshot.png
             adb logcat -d | grep -iE "Capacitor|chromium|AndroidRuntime" | tail -200 > android-log.txt || true
             adb shell pidof ${{ env.APP_ID }}
+      - name: Check that the app reached the server
+        run: |
+          node --input-type=module -e "
+            import { DatabaseSync } from 'node:sqlite';
+            const n = new DatabaseSync(process.env.RUNNER_TEMP + '/data/wavelength.db').prepare('SELECT COUNT(*) AS n FROM users').get().n;
+            console.log('::notice::Android app opened and reached the server (' + n + ' new player)');
+            if (n < 1) { console.log('::error::The Android app never reached the server'); process.exit(1); }"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -183,7 +190,7 @@ jobs:
       - name: Start the server
         run: |
           DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://localhost:3000/api/me >/dev/null && break; sleep 1; done
+          for i in $(seq 1 30); do curl -sf http://localhost:3000/privacy.html >/dev/null && break; sleep 1; done
       - name: Run on a simulator and take a screenshot
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
@@ -193,6 +200,13 @@ jobs:
           xcrun simctl launch "$UDID" "$APP_ID"
           sleep 20
           xcrun simctl io "$UDID" screenshot ios-screenshot.png
+      - name: Check that the app reached the server
+        run: |
+          node --input-type=module -e "
+            import { DatabaseSync } from 'node:sqlite';
+            const n = new DatabaseSync(process.env.RUNNER_TEMP + '/data/wavelength.db').prepare('SELECT COUNT(*) AS n FROM users').get().n;
+            console.log('::notice::iOS app opened and reached the server (' + n + ' new player)');
+            if (n < 1) { console.log('::error::The iOS app never reached the server'); process.exit(1); }"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
