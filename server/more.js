@@ -1,3 +1,4 @@
+import { CLASSICS } from './classics/index.js';
 // What the later levels open up: a second date at Close (paid in gems), a keepsake photo at
 // Inseparable, and the line each character sends after a date so it carries into the chat.
 
@@ -147,3 +148,5 @@ export const MORE = {
     },
   },
 };
+
+Object.assign(MORE, CLASSICS.MORE);

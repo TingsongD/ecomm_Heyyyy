@@ -270,11 +270,11 @@ export default function App() {
               key={m.id}
               className={`match ${active?.id === m.id ? 'on' : ''}`}
               aria-current={active?.id === m.id ? 'page' : undefined}
-              aria-label={`Chat with ${m.character.name.split(' ')[0]}${m.unread ? `, ${m.unread} unread` : ''}`}
+              aria-label={`Chat with ${(m.character.callName || m.character.name.split(' ')[0])}${m.unread ? `, ${m.unread} unread` : ''}`}
               onClick={() => setView({ name: 'chat', id: m.id })}>
               <Avatar look={m.character.look} photo={m.character.photos[0]} size={44} />
               <span className="match-text">
-                <b>{m.character.name.split(' ')[0]}</b>
+                <b>{(m.character.callName || m.character.name.split(' ')[0])}</b>
                 <small>
                   {typing[m.id] ? 'typing…' : m.ended ? 'Gone quiet' : m.last
                     ? `${m.last.sender === 'user' ? 'You: ' : ''}${m.last.kind === 'postcard' ? 'Sent a photo' : m.last.kind === 'image' ? m.last.text || 'Sent a picture' : m.last.kind === 'voice' ? `Voice message: ${m.last.text}` : m.last.text}`

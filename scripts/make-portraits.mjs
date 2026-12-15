@@ -2,7 +2,8 @@
 // Picture 1 is made from the written appearance; 2 and 3 are made from picture 1, so they show the same person.
 // Usage: OPENAI_API_KEY=... node scripts/make-portraits.mjs [id ...]
 import fs from 'node:fs';
-import { CHARACTERS } from '../server/characters.js';
+import { CHARACTERS, firstName } from '../server/characters.js';
+import { CLASSICS } from '../server/classics/index.js';
 import { APPEARANCE } from '../server/ai.js';
 
 const SCENES = {
@@ -13,6 +14,7 @@ const SCENES = {
   priya: ['in a pastry kitchen in a white apron, holding a tray of croissants', 'in a backyard at dusk beside a telescope, looking up'],
   soren: ['at the wheel of a ferry, sea visible through the window behind him', 'on a harbour quay at dawn with a mug, gulls behind him'],
 };
+Object.assign(SCENES, CLASSICS.PORTRAIT_SCENES);
 const STYLE = 'Warm, painterly illustration with natural light, square framing, face clearly visible. No text, captions, watermarks or borders.';
 const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
 const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2';
@@ -26,7 +28,7 @@ async function read(res) {
 
 const only = process.argv.slice(2);
 await Promise.all(CHARACTERS.filter((c) => !only.length || only.includes(c.id)).map(async (c) => {
-  const first = c.name.split(' ')[0];
+  const first = firstName(c);
   const out = (n) => new URL(`../public/people/${c.id}-${n}.jpg`, import.meta.url);
   const main = await read(await fetch(`${base}/images/generations`, {
     method: 'POST',

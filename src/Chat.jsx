@@ -105,7 +105,7 @@ const DATE_ART = {
 const momentKind = (t) => (/ are now /.test(t) ? 'level' : /^You went on a date/.test(t) ? 'dated' : /stopped replying|cooled off/.test(t) ? 'cold' : '');
 
 function DateModal({ match, date, onChoose, onClose }) {
-  const first = match.character.name.split(' ')[0];
+  const first = match.character.callName || match.character.name.split(' ')[0];
   return (
     <Dialog label={date.title} className="date-modal" onClose={onClose}>
         <div className="date-art">
@@ -210,7 +210,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const setPanel = (open) => onSub(open ? 'profile' : null);
   const endRef = useRef(null);
   const c = match.character;
-  const first = c.name.split(' ')[0];
+  const first = c.callName || c.name.split(' ')[0];
 
   const markRead = useCallback(() => api(`/chat/${match.id}/read`, {}).catch(() => {}), [match.id]);
   const load = useCallback(() => api(`/chat/${match.id}/messages`).then((d) => {

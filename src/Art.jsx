@@ -268,7 +268,7 @@ const SCENES = {
 
 /** The character's other profile photos; each opens full size. */
 export function Photos({ character }) {
-  const first = character.name.split(' ')[0];
+  const first = character.callName || character.name.split(' ')[0];
   return (
     <div className="photos">
       {character.photos.map((p, i) => (
