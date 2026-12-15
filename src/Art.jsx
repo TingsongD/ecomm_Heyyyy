@@ -1,3 +1,4 @@
+import { viewPicture } from './media.js';
 import React from 'react';
 
 const HAIR = {
@@ -271,7 +272,7 @@ export function Photos({ character }) {
   return (
     <div className="photos">
       {character.photos.map((p, i) => (
-        <a key={p} href={p} target="_blank" rel="noreferrer" aria-label={`Open photo ${i + 1} of ${first}`}>
+        <a key={p} href={p} target="_blank" rel="noreferrer" aria-label={`Open photo ${i + 1} of ${first}`} onClick={(e) => viewPicture(e, p, `${first}, photo ${i + 1}`)}>
           <img src={p.replace('.jpg', '-s.jpg')} alt={`${first}, photo ${i + 1}`} loading="lazy" />
         </a>
       ))}
@@ -288,6 +289,7 @@ export function Scene({ name }) {
 }
 
 export const Icon = {
+  flag: (p) => <svg viewBox="0 0 24 24" width="18" height="18" {...p}><path d="M5 21V4h11l-1.500 4L16 12H7v9z" fill="currentColor" /></svg>,
   bolt: (p) => <svg viewBox="0 0 24 24" width="16" height="16" {...p}><path d="M13 2L4 14h6l-1 8 9-12h-6z" fill="currentColor" /></svg>,
   gem: (p) => <svg viewBox="0 0 24 24" width="16" height="16" {...p}><path d="M6 3h12l4 6-10 12L2 9z" fill="currentColor" /></svg>,
   heart: (p) => <svg viewBox="0 0 24 24" width="24" height="24" {...p}><path d="M12 20.5c-.4 0-.8-.1-1.100-.4C6.300 16.300 3 13.300 3 9.300 3 6.300 5.300 4 8.200 4c1.500 0 2.900.700 3.800 1.800C12.900 4.700 14.300 4 15.800 4 18.700 4 21 6.300 21 9.300c0 4-3.300 7-7.900 10.800-.3.300-.7.400-1.100.4z" fill="currentColor" /></svg>,

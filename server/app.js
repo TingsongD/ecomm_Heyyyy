@@ -7,6 +7,8 @@ import { CHARACTERS, INTERESTS, LEVELS, byId, firstName, levelFor, publicCharact
 import { planReply, typingEta, detectIntent } from './engine.js';
 import { envAi } from './ai.js';
 import { setupAdmin, asksOffer } from './admin.js';
+import { mobileCors, migrateMobile, setupMobile, bearer, TOKEN_HEADER } from './mobile.js';
+import { envPush } from './push.js';
 
 export const RULES = {
   maxEnergy: 20,
@@ -51,8 +53,11 @@ const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)
 // Only a request for a picture counts: "show me what you mean" or "I can't picture it" does not start a paid generation.
 const ASKS_PICTURE = /\b(photos?|pics?|selfies?|snapshots?|show me (?:you|your)\b|(?:send|take|draw)(?: me)? (?:a |another |one )?(?:picture|image|drawing))/i;
 
-export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD } = {}) {
+export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD, push = envPush(), appOrigins } = {}) {
   const app = express();
+  migrateMobile(db);
+  // The store apps call the API from their own origin.
+  mobileCors(app, appOrigins);
   app.disable('x-powered-by');
   // Behind a proxy (Render, Fly, Cloudflare), set TRUST_PROXY (for example to 1) so req.ip and req.secure are the visitor's.
   if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
@@ -72,8 +77,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   app.use(express.json({ limit: '20kb' }));
 
   const streams = new Map(); // userId -> Set<res>
+  let notifyPush = () => {};
   const emit = (userId, event, data) => {
     for (const res of streams.get(userId) || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    // Nobody has the app open: a new message goes to their phone instead.
+    if (event === 'new_message') notifyPush(userId, data);
   };
 
   const q = (sql) => db.prepare(sql);
@@ -115,7 +123,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   const newUsers = new Map(); // network address -> times it started a new player in the last hour
   app.use('/api', (req, res, next) => {
     const cookie = /(?:^|;\s*)wl_uid=([a-f0-9]{32})/.exec(req.headers.cookie || '');
-    let id = cookie?.[1];
+    // The apps send the id as a bearer token instead of a cookie.
+    let id = bearer(req) || cookie?.[1];
     let user = id && getUser(id);
     if (!user) {
       const hourAgo = now() - 3600000;
@@ -129,6 +138,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
         id, RULES.maxEnergy, now(), RULES.startGems, now());
       const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
       res.setHeader('Set-Cookie', `wl_uid=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
+      res.setHeader(TOKEN_HEADER, id);
       user = getUser(id);
     }
     req.user = user;
@@ -137,6 +147,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
 
   const me = (user) => ({
     name: user.name,
+    aiOk: !!user.ai_ok,
     interests: JSON.parse(user.interests),
     onboarded: !!user.name,
     wallet: wallet(user),
@@ -151,6 +162,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (!name) return res.status(400).json({ error: 'Tell us what to call you.' });
     const interests = (Array.isArray(req.body.interests) ? req.body.interests : []).filter((i) => INTERESTS.includes(i));
     q('UPDATE users SET name = ?, interests = ? WHERE id = ?').run(name, JSON.stringify(interests), req.user.id);
+    // The apps ask first whether replies may be written by the AI model.
+    if (typeof req.body.aiOk === 'boolean') q('UPDATE users SET ai_ok = ? WHERE id = ?').run(req.body.aiOk ? 1 : 0, req.user.id);
     res.json({ me: me(getUser(req.user.id)) });
   });
 
@@ -465,6 +478,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       if (!data || !data.length) return res.status(400).json({ error: 'That recording could not be read.' });
       if (data.length > RULES.maxVoiceBytes) return res.status(413).json({ error: 'That recording is too long.' });
       if (!ai) return res.status(503).json({ error: 'Voice messages need the AI model, which is switched off.' });
+      if (!req.user.ai_ok) return res.status(403).json({ error: 'Voice messages need AI replies, which are off in your settings.' });
       if (!takeAi(req.user.id)) return res.status(429).json({ error: 'Voice messages are resting for today. Type instead?' });
       const before = ownMatch(req, res);
       if (!before) return;
@@ -525,7 +539,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
         : insertMessage(m.id, 'user', 'text', text);
     const plan = planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: levelFor(m.score).level });
     // Without a model nobody can see the picture, so the character asks about it instead of guessing.
-    if (image && !ai) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
+    if (image && !(ai && req.user.ai_ok)) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
     if (levelFor(m.score).level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
       state.keepsakeSent = true;
       const k = MORE[c.id].keepsake;
@@ -554,7 +568,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const offer = plan.delta < 0 ? null
       : asksOffer(text) ? pickOffer(req.user.id, c.id, levelFor(m.score).level, 'ask')
         : plan.delta > 0 && !busy ? pickOffer(req.user.id, c.id, levelFor(m.score).level, 'chat') : null;
-    if (choiceId == null && ai && (image || detectIntent(text) !== 'rude') && takeAi(req.user.id)) {
+    if (choiceId == null && ai && req.user.ai_ok && (image || detectIntent(text) !== 'rude') && takeAi(req.user.id)) {
       const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
       // Her own messages since her last picture; none in view counts as long enough ago.
       const lastPic = rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
@@ -712,6 +726,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const ping = setInterval(() => res.write(': ping\n\n'), 20000);
     req.on('close', () => { clearInterval(ping); set.delete(res); });
   });
+
+  ({ notify: notifyPush } = setupMobile(app, db, { push, byId, hasStream: (userId) => (streams.get(userId)?.size || 0) > 0 }));
 
   if (staticDir && fs.existsSync(staticDir)) {
     app.use(express.static(staticDir, { index: false, maxAge: '1h' }));
