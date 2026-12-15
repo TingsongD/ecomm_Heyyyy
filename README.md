@@ -22,3 +22,11 @@ Set `ADMIN_PASSWORD` to switch on the dashboard at `/admin` (it stays off withou
 Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once.
 
 Gifting has two settings in the dashboard: the lowest relationship level at which characters send gifts (default Close, the level above Friends), and how many gifts each character may send one person in a calendar month (default 1).
+
+## Classic characters
+
+200 adults from public-domain classics (100 men, 100 women) join the original six. Each one is a single JSON file in `server/classics/characters/<id>.json` holding the full character sheet (background, personality, voice, boundaries) and the game content (opener, replies, prompts, date scenes, level lines). `server/classics/index.js` loads them all and merges them into `CHARACTERS`, `MORE`, `EXTRA`, `LEVELED`, `APPEARANCE` and the voice settings, so the engine treats them like the originals. `server/classics/SCHEMA.md` describes the format.
+
+- Check the files: `node scripts/validate-classics.mjs`
+- Make portraits: `node scripts/make-portraits.mjs <id> [<id> ...]` writes `public/people/<id>-1.jpg` to `-3.jpg` from each sheet's appearance and scenes. Until a character has photos, the app draws their avatar instead.
+- Names on screen use each sheet's `callName` (for example "Lady Macbeth" or "Mr. Darcy") rather than the first word of the full name.

@@ -1,3 +1,4 @@
+import { CLASSICS } from './classics/index.js';
 // Extra scripted lines per character, so a long chat does not loop.
 // topics: follow-ups in the same key order as the character's topics. keys: extra words that trigger a topic.
 // asked: answers used when the user asks a question no topic covers.
@@ -370,3 +371,6 @@ export const LEVELED = {
     ],
   ],
 };
+
+Object.assign(EXTRA, CLASSICS.EXTRA);
+Object.assign(LEVELED, CLASSICS.LEVELED);
