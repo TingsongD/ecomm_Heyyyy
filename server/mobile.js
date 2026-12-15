@@ -8,8 +8,8 @@ import crypto from 'node:crypto';
 const APP_ORIGINS = ['capacitor://localhost', 'https://localhost', 'http://localhost', 'ionic://localhost'];
 export const TOKEN_HEADER = 'X-WL-Token';
 export const REPORT_REASONS = ['sexual', 'hateful', 'violent', 'self_harm', 'minor', 'scam', 'other'];
-// Counts that cap usage for everyone stay when a person deletes their data, under an anonymous id.
-const KEEP_COUNTS = new Set(['picture_log', 'offer_grants', 'ai_log']);
+// Rows that limits and one-time codes depend on stay, under an anonymous id, so a deleted user's codes are not handed out again.
+const KEEP_COUNTS = new Set(['picture_log', 'offer_grants', 'ai_log', 'offer_codes']);
 
 /** The person's id from an `Authorization: Bearer` header, if it is well formed. */
 export function bearer(req) {

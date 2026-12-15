@@ -23,6 +23,10 @@ Android and iOS apps are built from the same code with Capacitor. See [docs/MOBI
 
 Set `ADMIN_PASSWORD` to switch on the dashboard at `/admin` (it stays off without one). It shows usage, and manages users (gems, energy, delete), characters (role, tagline, bio, hide from Discover), the energy, gem and picture limits, the AI on/off switch, and the offers database.
 
-Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once.
+Behind a proxy (Render, Fly, Cloudflare), set `TRUST_PROXY` (for example `1`) so visitor addresses and HTTPS are read correctly; the admin sign-in limit and the new-player limit go by that address.
+
+Model calls are capped per player and per day (`aiPerUserPerDay`, `aiPerDay` in the dashboard); past either, replies are scripted. One network can start at most `newUsersPerHour` new players an hour.
+
+Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once. An offer can use one shared code, or a pool of unique codes pasted one per line, so each person gets their own (use a pool for gift cards). The dashboard shows how many people got and copied each offer, and which code went to whom.
 
 Gifting has two settings in the dashboard: the lowest relationship level at which characters send gifts (default Close, the level above Friends), and how many gifts each character may send one person in a calendar month (default 1).

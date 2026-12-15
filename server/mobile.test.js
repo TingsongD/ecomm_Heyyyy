@@ -65,6 +65,7 @@ test('deleting my data removes the person and everything they made', async () =>
     await settle();
     const id = c.token();
     c.db.prepare('INSERT INTO picture_log (user_id, at) VALUES (?, ?)').run(id, Date.now());
+    c.db.prepare('INSERT INTO offer_codes (offer_id, code, user_id, at) VALUES (1, ?, ?, ?)').run('ONCE-ONLY', id, Date.now());
     assert.equal((await c.call('DELETE', '/api/me')).status, 200);
     assert.equal(c.db.prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?').get(id).n, 0);
     assert.equal(c.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n, 0);
@@ -74,6 +75,9 @@ test('deleting my data removes the person and everything they made', async () =>
     const left = c.db.prepare('SELECT user_id FROM picture_log').all();
     assert.equal(left.length, 1);
     assert.notEqual(left[0].user_id, id);
+    // A code they were given is not handed to someone else.
+    const code = c.db.prepare("SELECT user_id FROM offer_codes WHERE code = 'ONCE-ONLY'").get();
+    assert.ok(code.user_id && code.user_id !== id);
   } finally { c.close(); }
 });
 

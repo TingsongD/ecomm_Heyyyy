@@ -21,6 +21,9 @@ const RULE_LABELS = {
   picturesPerDay: 'Generated pictures per day, everyone',
   giftMinLevel: 'Lowest level for gifts (0 Strangers, 1 Acquainted, 2 Friends, 3 Close, 4 Inseparable)',
   giftsPerMonth: 'Gifts each character may send a person per month (0 = none)',
+  aiPerUserPerDay: 'Model replies per user per day (then scripted)',
+  aiPerDay: 'Model replies per day, everyone (then scripted)',
+  newUsersPerHour: 'New players one network may start per hour',
 };
 const day = (ms) => (ms ? new Date(ms).toLocaleDateString() : '');
 
@@ -89,7 +92,7 @@ function Overview({ onSignedOut }) {
   const stats = [
     [d.users, 'People signed up'], [d.newUsers, 'New in the last day'], [d.matches, 'Matches'], [d.messages, 'Messages'],
     [d.messagesToday, 'Messages in the last day'], [d.voiceMessages, 'Voice messages'], [d.picturesToday, 'Generated pictures, last day'],
-    [d.offersSent, 'Gift cards and codes sent'],
+    [d.offersSent, 'Gift cards and codes sent'], [d.offersCopied, 'Codes copied'], [d.aiRepliesToday, 'Model calls, last day'],
   ];
   return (
     <>
@@ -109,7 +112,7 @@ function Overview({ onSignedOut }) {
   );
 }
 
-const BLANK = { kind: 'coupon', title: '', code: '', value: '', description: '', trigger: 'any', minLevel: 0, maxGrants: 0, expiresAt: '', active: true };
+const BLANK = { kind: 'coupon', title: '', code: '', codes: '', value: '', description: '', trigger: 'any', minLevel: 0, maxGrants: 0, expiresAt: '', active: true };
 
 function Offers({ onSignedOut }) {
   const [d, load, error, setError] = useLoad('/offers', onSignedOut);
@@ -125,7 +128,7 @@ function Offers({ onSignedOut }) {
   const edit = (o) => {
     const p = (n) => String(n).padStart(2, '0');
     const x = o.expiresAt && new Date(o.expiresAt);
-    setForm({ ...o, expiresAt: x ? `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}` : '' });
+    setForm({ ...o, codes: '', expiresAt: x ? `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}` : '' });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const remove = (o) => window.confirm(`Delete "${o.title}"? Codes already sent stay in those chats.`) && call(`/offers/${o.id}`, 'DELETE').then(load, fail);
@@ -139,12 +142,13 @@ function Offers({ onSignedOut }) {
           <div className="form-grid">
             <label>Type<select value={form.kind} onChange={set('kind')}>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>Title<input value={form.title} onChange={set('title')} placeholder="Coffee on us" maxLength={80} required /></label>
-            <label>Code<input value={form.code} onChange={set('code')} placeholder="WAVE-COFFEE-10" maxLength={60} required /></label>
+            <label>Shared code<input value={form.code} onChange={set('code')} placeholder="WAVE-COFFEE-10" maxLength={60} required={!form.codes?.trim() && !form.pool} /></label>
             <label>Value shown<input value={form.value} onChange={set('value')} placeholder="$10 or 20% off" maxLength={40} /></label>
             <label>Characters send it<select value={form.trigger} onChange={set('trigger')}>{Object.entries(TRIGGERS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>From relationship level<select value={form.minLevel} onChange={set('minLevel')}>{d.levels.map((l) => <option key={l.level} value={l.level}>{l.name}</option>)}</select></label>
             <label>People who can get it (0 = no limit)<input type="number" min="0" value={form.maxGrants} onChange={set('maxGrants')} /></label>
             <label>Last day to send it<input type="date" value={form.expiresAt} onChange={set('expiresAt')} /></label>
+            <label className="wide">Unique codes, one per line (each person gets their own; a gift card needs this)<textarea value={form.codes} onChange={set('codes')} placeholder={form.pool ? `${form.poolLeft} of ${form.pool} left. Paste more to add them.` : 'CODE-0001\nCODE-0002'} /></label>
             <label className="wide">Description and terms<textarea value={form.description} onChange={set('description')} maxLength={300} placeholder="Where it works and any conditions" /></label>
           </div>
           <div className="row">
@@ -160,14 +164,15 @@ function Offers({ onSignedOut }) {
         <p className="muted">Each person gets a given offer once, from whichever character reaches the moment first.</p>
         {d.offers.length === 0 ? <p>No offers yet. Add one above and characters start sending it.</p> : (
           <table>
-            <thead><tr><th>Offer</th><th>Code</th><th>Sent when</th><th>Sent</th><th>Ends</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Offer</th><th>Code</th><th>Sent when</th><th>Sent</th><th>Copied</th><th>Ends</th><th>Status</th><th /></tr></thead>
             <tbody>
               {d.offers.map((o) => (
                 <tr key={o.id}>
                   <td><b>{o.title}</b><br /><span className="muted">{KINDS[o.kind]}{o.value ? `, ${o.value}` : ''}</span></td>
-                  <td><code>{o.code}</code></td>
+                  <td>{o.pool ? <span>{o.poolLeft} of {o.pool} unique left</span> : <code>{o.code}</code>}</td>
                   <td>{TRIGGERS[o.trigger]}<br /><span className="muted">from {d.levels[o.minLevel]?.name}</span></td>
                   <td>{o.granted}{o.maxGrants ? ` of ${o.maxGrants}` : ''}</td>
+                  <td>{o.copied}</td>
                   <td>{day(o.expiresAt) || 'No end'}</td>
                   <td><span className={`pill ${o.active ? 'on' : 'off'}`}>{o.active ? 'Active' : 'Paused'}</span></td>
                   <td className="acts">
@@ -187,8 +192,8 @@ function Offers({ onSignedOut }) {
           <h2>Who got "{grants.offer.title}"</h2>
           {grants.rows.length === 0 ? <p>Nobody yet.</p> : (
             <table>
-              <thead><tr><th>Person</th><th>From</th><th>When</th></tr></thead>
-              <tbody>{grants.rows.map((g, i) => <tr key={i}><td>{g.name || 'Deleted user'}</td><td>{g.characterId || ''}</td><td>{new Date(g.at).toLocaleString()}</td></tr>)}</tbody>
+              <thead><tr><th>Person</th><th>From</th><th>Code</th><th>When</th><th>Copied</th></tr></thead>
+              <tbody>{grants.rows.map((g, i) => <tr key={i}><td>{g.name || 'Deleted user'}</td><td>{g.characterId || ''}</td><td><code>{g.code || ''}</code></td><td>{new Date(g.at).toLocaleString()}</td><td>{g.copiedAt ? new Date(g.copiedAt).toLocaleString() : ''}</td></tr>)}</tbody>
             </table>
           )}
         </section>

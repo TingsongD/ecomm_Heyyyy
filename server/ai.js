@@ -43,11 +43,13 @@ async function reply(characterId, history, { levelName, userName, mayPhoto, offe
     (offer
       ? `Right after this reply you send them a ${offer.kind === 'gift_card' ? 'gift card' : 'coupon code'}: ${JSON.stringify(offer.title)}${offer.value ? ` (${JSON.stringify(offer.value)})` : ''}. Say so warmly in your own voice, even if you said earlier that you had nothing to give: you have this one now. Do not write the code itself; it arrives as its own message. `
       : 'You have no coupon code or gift card to give right now: never make up a code, a discount or a gift card. ') +
-    'Answer with JSON only: {"reply": string, "photo": string or null}. "photo" is a one-sentence description of the picture you send ' +
+    'Answer with JSON only: {"reply": string, "photo": string or null, "mood": integer}. ' +
+    '"mood" is how their last message made you feel about them, from -4 (hurt or put off) through 0 (neutral, filler or small talk) to 3 (genuinely moved or delighted); most messages are 0 or 1. ' +
+    '"photo" is a one-sentence description of the picture you send ' +
     '(what is in it and where), written about yourself in the third person if you are in it; null for no picture. ' +
     `When they ask for a selfie or a picture of you, "photo" must say that ${c.name.split(' ')[0]} is in the frame, face visible.`;
   const messages = history.map((m) => {
-    if (m.sender !== 'user') return { role: 'assistant', content: JSON.stringify({ reply: m.text, photo: null }) };
+    if (m.sender !== 'user') return { role: 'assistant', content: JSON.stringify({ reply: m.text, photo: null, mood: 0 }) };
     if (!m.image) return { role: 'user', content: m.text };
     return {
       role: 'user',
@@ -65,7 +67,8 @@ async function reply(characterId, history, { levelName, userName, mayPhoto, offe
     const text = typeof out.reply === 'string' ? out.reply.trim().slice(0, 600) : '';
     if (!text) return null;
     const photo = mayPhoto && typeof out.photo === 'string' && out.photo.trim() ? out.photo.trim().slice(0, 400) : null;
-    return { text, photo };
+    const mood = Number.isInteger(out.mood) ? Math.max(-4, Math.min(3, out.mood)) : null;
+    return { text, photo, mood };
   } catch (e) {
     console.error('AI reply failed:', e.message);
     return null;
