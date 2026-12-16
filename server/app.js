@@ -51,7 +51,8 @@ export const RULES = {
 const VOICE_URL = /^data:(audio\/(?:webm|ogg|mp4|mpeg|wav))(?:;codecs=[\w.,-]+)?;base64,([A-Za-z0-9+/=]+)$/;
 const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
 // Only a request for a picture counts: "show me what you mean" or "I can't picture it" does not start a paid generation.
-const ASKS_PICTURE = /\b(photos?|pics?|selfies?|snapshots?|show me (?:you|your)\b|(?:send|take|draw)(?: me)? (?:a |another |one )?(?:picture|image|drawing))/i;
+// Whole words only, so "picked" or "pickles" is not a picture request.
+export const ASKS_PICTURE = /\b(?:photos?|pics?|selfies?|snapshots?|show me (?:you|your)|(?:send|take|draw)(?: me)? (?:a |another |one )?(?:pictures?|images?|drawings?))\b/i;
 
 export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD, push = envPush(), appOrigins } = {}) {
   const app = express();
@@ -74,6 +75,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   let ai = baseAi;
   // Only sending a message carries a picture, so only that route takes a large body.
   app.use('/api/chat/:id/send', express.json({ limit: '3mb' }));
+  // An offer can carry a pool of up to 5,000 pasted codes, which does not fit the usual limit.
+  app.use('/admin-api/offers', express.json({ limit: '400kb' }));
   app.use(express.json({ limit: '20kb' }));
 
   const streams = new Map(); // userId -> Set<res>
@@ -591,7 +594,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
         // The model says how the message landed, so the relationship follows the conversation, not keywords.
         // Repeating yourself still earns nothing, and the scripted rudeness check still applies.
         if (Number.isInteger(written.mood) && plan.delta !== 0) plan.delta = Math.max(-4, Math.min(3, written.mood));
-        plan.messages[0] = voice
+        // Speaking the reply is a second paid call, so it takes its own slot; with none left the reply comes as text.
+        plan.messages[0] = voice && takeAi(req.user.id)
           ? { kind: 'voice', text: written.text, make: () => ai.speak(c.id, written.text) }
           : { kind: 'text', text: written.text };
         if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: () => ai.picture(c.id, written.photo) });

@@ -6,6 +6,7 @@ import Chat from './Chat.jsx';
 import Dialog from './Dialog.jsx';
 import { openEvents } from './events.js';
 import { onView } from './media.js';
+import { typingOf } from './state.js';
 import { isNative, SITE, PUSH_ENABLED, platform, hideSplash, onBackButton, onAppState, setupPush, clearBadge, clearToken, openPage, haptic } from './native.js';
 
 /** The screen lives in the address (#/discover, #/chat/12, #/chat/12/profile) so reload, Back and Forward keep it. */
@@ -167,7 +168,11 @@ export default function App() {
     setTimeout(() => setToast(''), 3500);
   }, []);
   const setWallet = useCallback((wallet) => setMe((m) => ({ ...m, wallet })), []);
-  const loadMatches = useCallback(() => api('/matches').then((d) => setMatches(d.matches)), []);
+  // Typing follows the server's list, so a reply that landed while the app was away or the stream was down does not stay stuck.
+  const loadMatches = useCallback(() => api('/matches').then((d) => {
+    setMatches(d.matches);
+    setTyping(typingOf(d.matches));
+  }), []);
   const upsertMatch = useCallback((match) => {
     setMatches((list) => {
       const rest = list.filter((m) => m.id !== match.id);
@@ -184,7 +189,7 @@ export default function App() {
     }).then((d) => {
       setMatches(d.matches);
       // A reply that was on its way before a reload still shows as typing.
-      setTyping(Object.fromEntries(d.matches.filter((m) => m.replying).map((m) => [m.id, true])));
+      setTyping(typingOf(d.matches));
       const at = readView();
       const known = at.name === 'discover' || (at.name === 'chat' && d.matches.some((m) => m.id === at.id));
       if (!known) setView(d.matches.length ? { name: 'chat', id: d.matches[0].id } : { name: 'discover' }, true);
