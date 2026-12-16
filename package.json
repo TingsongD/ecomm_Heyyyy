@@ -10,7 +10,7 @@
     "dev": "concurrently -k \"node --watch server/index.js\" \"vite\"",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node --test server/*.test.js",
+    "test": "node --test server/*.test.js src/*.test.js",
     "build:app": "vite build --mode app",
     "cap:sync": "npm run build:app && cap sync",
     "android": "npm run cap:sync && cap open android",

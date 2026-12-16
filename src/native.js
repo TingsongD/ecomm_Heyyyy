@@ -1,6 +1,7 @@
 // Everything that differs between the website and the iPhone/Android apps lives here.
 // On the website these are no-ops, so the site behaves exactly as before.
 import { Capacitor } from '@capacitor/core';
+import { closeTopLayer } from './state.js';
 
 export const isNative = Capacitor.isNativePlatform();
 export const platform = Capacitor.getPlatform(); // 'web', 'ios' or 'android'
@@ -72,13 +73,12 @@ export async function haptic() {
   Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {});
 }
 
-/** Android's Back button steps back through the app, and leaves it from the first screen. */
+/** Android's Back button closes the picture or dialog on top, steps back through the app, and leaves it from the first screen. */
 export async function onBackButton() {
   if (platform !== 'android') return () => {};
   const { App } = await import('@capacitor/app');
   const h = await App.addListener('backButton', ({ canGoBack }) => {
-    const open = document.querySelector('.overlay');
-    if (open) { open.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return; }
+    if (closeTopLayer(document)) return;
     if (canGoBack && window.history.state?.inApp) window.history.back();
     else App.minimizeApp();
   });
