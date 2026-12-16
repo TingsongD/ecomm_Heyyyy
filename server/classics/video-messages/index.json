@@ -1,0 +1,2442 @@
+{
+ "generated": "2026-12-16",
+ "about": "One short video message per relationship stage for each classic character. Each line fits its stage but not any moment, so it can be sent at any time once the relationship reaches that stage.",
+ "stages": [
+  {
+   "stage": "friend",
+   "stageIndex": 1,
+   "appLevel": 1,
+   "appLevelName": "Acquainted"
+  },
+  {
+   "stage": "good_friend",
+   "stageIndex": 2,
+   "appLevel": 2,
+   "appLevelName": "Friends"
+  },
+  {
+   "stage": "dating",
+   "stageIndex": 3,
+   "appLevel": 3,
+   "appLevelName": "Close"
+  },
+  {
+   "stage": "deep_in_love",
+   "stageIndex": 4,
+   "appLevel": 4,
+   "appLevelName": "Inseparable"
+  }
+ ],
+ "trigger": "Send a stage message once the match reaches its appLevel (server/characters.js LEVELS). Strangers (level 0) get none.",
+ "limits": {
+  "words": "10-26",
+  "maxSeconds": 11,
+  "estSeconds": "ceil(words / 2.5 + 0.5)"
+ },
+ "count": {
+  "characters": 200,
+  "messages": 800
+ },
+ "characters": [
+  {
+   "id": "darcy",
+   "file": "darcy.json",
+   "name": "Fitzwilliam Darcy",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "bingley",
+   "file": "bingley.json",
+   "name": "Charles Bingley",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "elizabeth_bennet",
+   "file": "elizabeth_bennet.json",
+   "name": "Elizabeth Bennet",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "jane_bennet",
+   "file": "jane_bennet.json",
+   "name": "Jane Bennet",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "charlotte_lucas",
+   "file": "charlotte_lucas.json",
+   "name": "Charlotte Lucas",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "knightley",
+   "file": "knightley.json",
+   "name": "George Knightley",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "emma_woodhouse",
+   "file": "emma_woodhouse.json",
+   "name": "Emma Woodhouse",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "jane_fairfax",
+   "file": "jane_fairfax.json",
+   "name": "Jane Fairfax",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "wentworth",
+   "file": "wentworth.json",
+   "name": "Frederick Wentworth",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "anne_elliot",
+   "file": "anne_elliot.json",
+   "name": "Anne Elliot",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "tilney",
+   "file": "tilney.json",
+   "name": "Henry Tilney",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "brandon",
+   "file": "brandon.json",
+   "name": "Christopher Brandon",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "ferrars",
+   "file": "ferrars.json",
+   "name": "Edward Ferrars",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "willoughby",
+   "file": "willoughby.json",
+   "name": "John Willoughby",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "elinor_dashwood",
+   "file": "elinor_dashwood.json",
+   "name": "Elinor Dashwood",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "edmund_bertram",
+   "file": "edmund_bertram.json",
+   "name": "Edmund Bertram",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "mary_crawford",
+   "file": "mary_crawford.json",
+   "name": "Mary Crawford",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lady_susan",
+   "file": "lady_susan.json",
+   "name": "Lady Susan Vernon",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "rochester",
+   "file": "rochester.json",
+   "name": "Edward Fairfax Rochester",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "stjohn_rivers",
+   "file": "stjohn_rivers.json",
+   "name": "St. John Rivers",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "jane_eyre",
+   "file": "jane_eyre.json",
+   "name": "Jane Eyre",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "heathcliff",
+   "file": "heathcliff.json",
+   "name": "Heathcliff",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "markham",
+   "file": "markham.json",
+   "name": "Gilbert Markham",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "helen_graham",
+   "file": "helen_graham.json",
+   "name": "Helen Graham",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "thornton",
+   "file": "thornton.json",
+   "name": "John Thornton",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "margaret_hale",
+   "file": "margaret_hale.json",
+   "name": "Margaret Hale",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "gabriel_oak",
+   "file": "gabriel_oak.json",
+   "name": "Gabriel Oak",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "frank_troy",
+   "file": "frank_troy.json",
+   "name": "Francis Troy",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "bathsheba",
+   "file": "bathsheba.json",
+   "name": "Bathsheba Everdene",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "angel_clare",
+   "file": "angel_clare.json",
+   "name": "Angel Clare",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "eustacia_vye",
+   "file": "eustacia_vye.json",
+   "name": "Eustacia Vye",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "jude_fawley",
+   "file": "jude_fawley.json",
+   "name": "Jude Fawley",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "sue_bridehead",
+   "file": "sue_bridehead.json",
+   "name": "Sue Bridehead",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "dorothea_brooke",
+   "file": "dorothea_brooke.json",
+   "name": "Dorothea Brooke",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lydgate",
+   "file": "lydgate.json",
+   "name": "Tertius Lydgate",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "ladislaw",
+   "file": "ladislaw.json",
+   "name": "Will Ladislaw",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "mary_garth",
+   "file": "mary_garth.json",
+   "name": "Mary Garth",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "rosamond_vincy",
+   "file": "rosamond_vincy.json",
+   "name": "Rosamond Vincy",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "deronda",
+   "file": "deronda.json",
+   "name": "Daniel Deronda",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "gwendolen_harleth",
+   "file": "gwendolen_harleth.json",
+   "name": "Gwendolen Harleth",
+   "gender": "female",
+   "seconds": {
+    "friend": 8,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "adam_bede",
+   "file": "adam_bede.json",
+   "name": "Adam Bede",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "dinah_morris",
+   "file": "dinah_morris.json",
+   "name": "Dinah Morris",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "carton",
+   "file": "carton.json",
+   "name": "Sydney Carton",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "darnay",
+   "file": "darnay.json",
+   "name": "Charles Darnay",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "pip",
+   "file": "pip.json",
+   "name": "Philip Pirrip",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "estella",
+   "file": "estella.json",
+   "name": "Estella",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "copperfield",
+   "file": "copperfield.json",
+   "name": "David Copperfield",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "agnes_wickfield",
+   "file": "agnes_wickfield.json",
+   "name": "Agnes Wickfield",
+   "gender": "female",
+   "seconds": {
+    "friend": 8,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "nickleby",
+   "file": "nickleby.json",
+   "name": "Nicholas Nickleby",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "esther_summerson",
+   "file": "esther_summerson.json",
+   "name": "Esther Summerson",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "amy_dorrit",
+   "file": "amy_dorrit.json",
+   "name": "Amy Dorrit",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "bella_wilfer",
+   "file": "bella_wilfer.json",
+   "name": "Bella Wilfer",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "becky_sharp",
+   "file": "becky_sharp.json",
+   "name": "Rebecca Sharp",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "marian_halcombe",
+   "file": "marian_halcombe.json",
+   "name": "Marian Halcombe",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "laura_fairlie",
+   "file": "laura_fairlie.json",
+   "name": "Laura Fairlie",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "lady_audley",
+   "file": "lady_audley.json",
+   "name": "Lucy Audley",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "phineas_finn",
+   "file": "phineas_finn.json",
+   "name": "Phineas Finn",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "glencora_palliser",
+   "file": "glencora_palliser.json",
+   "name": "Lady Glencora Palliser",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "holmes",
+   "file": "holmes.json",
+   "name": "Sherlock Holmes",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "watson",
+   "file": "watson.json",
+   "name": "John H. Watson",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "irene_adler",
+   "file": "irene_adler.json",
+   "name": "Irene Adler",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "mary_morstan",
+   "file": "mary_morstan.json",
+   "name": "Mary Morstan",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "dracula",
+   "file": "dracula.json",
+   "name": "Count Dracula",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "harker",
+   "file": "harker.json",
+   "name": "Jonathan Harker",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "mina_harker",
+   "file": "mina_harker.json",
+   "name": "Mina Harker",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lucy_westenra",
+   "file": "lucy_westenra.json",
+   "name": "Lucy Westenra",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "dorian_gray",
+   "file": "dorian_gray.json",
+   "name": "Dorian Gray",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lord_henry",
+   "file": "lord_henry.json",
+   "name": "Henry Wotton",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "gwendolen_fairfax",
+   "file": "gwendolen_fairfax.json",
+   "name": "Gwendolen Fairfax",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lady_windermere",
+   "file": "lady_windermere.json",
+   "name": "Margaret Windermere",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "frankenstein",
+   "file": "frankenstein.json",
+   "name": "Victor Frankenstein",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "jekyll",
+   "file": "jekyll.json",
+   "name": "Henry Jekyll",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "carmilla",
+   "file": "carmilla.json",
+   "name": "Carmilla Karnstein",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "erik_phantom",
+   "file": "erik_phantom.json",
+   "name": "Erik",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "raoul",
+   "file": "raoul.json",
+   "name": "Raoul de Chagny",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "christine_daae",
+   "file": "christine_daae.json",
+   "name": "Christine Daae",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "monte_cristo",
+   "file": "monte_cristo.json",
+   "name": "Edmond Dantes",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "athos",
+   "file": "athos.json",
+   "name": "Athos",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "aramis",
+   "file": "aramis.json",
+   "name": "Aramis",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "milady",
+   "file": "milady.json",
+   "name": "Milady de Winter",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "marius",
+   "file": "marius.json",
+   "name": "Marius Pontmercy",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "enjolras",
+   "file": "enjolras.json",
+   "name": "Enjolras",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "quasimodo",
+   "file": "quasimodo.json",
+   "name": "Quasimodo",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "cyrano",
+   "file": "cyrano.json",
+   "name": "Cyrano de Bergerac",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "roxane",
+   "file": "roxane.json",
+   "name": "Roxane",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "julien_sorel",
+   "file": "julien_sorel.json",
+   "name": "Julien Sorel",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "louise_de_renal",
+   "file": "louise_de_renal.json",
+   "name": "Louise de Renal",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "mathilde_de_la_mole",
+   "file": "mathilde_de_la_mole.json",
+   "name": "Mathilde de la Mole",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "emma_bovary",
+   "file": "emma_bovary.json",
+   "name": "Emma Bovary",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "georges_duroy",
+   "file": "georges_duroy.json",
+   "name": "Georges Duroy",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "carmen",
+   "file": "carmen.json",
+   "name": "Carmen",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "marguerite_gautier",
+   "file": "marguerite_gautier.json",
+   "name": "Marguerite Gautier",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "arsene_lupin",
+   "file": "arsene_lupin.json",
+   "name": "Arsène Lupin",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "phileas_fogg",
+   "file": "phileas_fogg.json",
+   "name": "Phileas Fogg",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "captain_nemo",
+   "file": "captain_nemo.json",
+   "name": "Captain Nemo",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "blakeney",
+   "file": "blakeney.json",
+   "name": "Sir Percy Blakeney",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "marguerite_blakeney",
+   "file": "marguerite_blakeney.json",
+   "name": "Marguerite Blakeney",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "scaramouche",
+   "file": "scaramouche.json",
+   "name": "André-Louis Moreau",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "andrei",
+   "file": "andrei.json",
+   "name": "Andrei Bolkonsky",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "pierre",
+   "file": "pierre.json",
+   "name": "Pierre Bezukhov",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "vronsky",
+   "file": "vronsky.json",
+   "name": "Alexei Vronsky",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "levin",
+   "file": "levin.json",
+   "name": "Konstantin Levin",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "anna_karenina",
+   "file": "anna_karenina.json",
+   "name": "Anna Karenina",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "kitty",
+   "file": "kitty.json",
+   "name": "Kitty Shcherbatskaya",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "myshkin",
+   "file": "myshkin.json",
+   "name": "Lev Myshkin",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "nastasya",
+   "file": "nastasya.json",
+   "name": "Nastasya Filippovna",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "raskolnikov",
+   "file": "raskolnikov.json",
+   "name": "Rodion Raskolnikov",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "sonya",
+   "file": "sonya.json",
+   "name": "Sonya Marmeladova",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "alyosha",
+   "file": "alyosha.json",
+   "name": "Alexei Karamazov",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "dmitri",
+   "file": "dmitri.json",
+   "name": "Dmitri Karamazov",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "grushenka",
+   "file": "grushenka.json",
+   "name": "Agrafena Svetlova",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "onegin",
+   "file": "onegin.json",
+   "name": "Eugene Onegin",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "pechorin",
+   "file": "pechorin.json",
+   "name": "Grigory Pechorin",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "hans_castorp",
+   "file": "hans_castorp.json",
+   "name": "Hans Castorp",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "gatsby",
+   "file": "gatsby.json",
+   "name": "Jay Gatsby",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "carraway",
+   "file": "carraway.json",
+   "name": "Nick Carraway",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "daisy_buchanan",
+   "file": "daisy_buchanan.json",
+   "name": "Daisy Buchanan",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "jordan_baker",
+   "file": "jordan_baker.json",
+   "name": "Jordan Baker",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "amory_blaine",
+   "file": "amory_blaine.json",
+   "name": "Amory Blaine",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "rosalind_connage",
+   "file": "rosalind_connage.json",
+   "name": "Rosalind Connage",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "gloria_gilbert",
+   "file": "gloria_gilbert.json",
+   "name": "Gloria Gilbert",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "martin_eden",
+   "file": "martin_eden.json",
+   "name": "Martin Eden",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "newland_archer",
+   "file": "newland_archer.json",
+   "name": "Newland Archer",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "ellen_olenska",
+   "file": "ellen_olenska.json",
+   "name": "Ellen Olenska",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "may_welland",
+   "file": "may_welland.json",
+   "name": "May Welland",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "lawrence_selden",
+   "file": "lawrence_selden.json",
+   "name": "Lawrence Selden",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lily_bart",
+   "file": "lily_bart.json",
+   "name": "Lily Bart",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "carrie_meeber",
+   "file": "carrie_meeber.json",
+   "name": "Carrie Meeber",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "edna_pontellier",
+   "file": "edna_pontellier.json",
+   "name": "Edna Pontellier",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "hester_prynne",
+   "file": "hester_prynne.json",
+   "name": "Hester Prynne",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "ralph_touchett",
+   "file": "ralph_touchett.json",
+   "name": "Ralph Touchett",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "isabel_archer",
+   "file": "isabel_archer.json",
+   "name": "Isabel Archer",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "catherine_sloper",
+   "file": "catherine_sloper.json",
+   "name": "Catherine Sloper",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "daisy_miller",
+   "file": "daisy_miller.json",
+   "name": "Daisy Miller",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "kate_croy",
+   "file": "kate_croy.json",
+   "name": "Kate Croy",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "zenobia",
+   "file": "zenobia.json",
+   "name": "Zenobia",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "ishmael",
+   "file": "ishmael.json",
+   "name": "Ishmael",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "hawkeye",
+   "file": "hawkeye.json",
+   "name": "Natty Bumppo",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "jo_march",
+   "file": "jo_march.json",
+   "name": "Josephine March",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "hermione",
+   "file": "hermione.json",
+   "name": "Hermione, Queen of Sicilia",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "laurie",
+   "file": "laurie.json",
+   "name": "Theodore Laurence",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "bhaer",
+   "file": "bhaer.json",
+   "name": "Friedrich Bhaer",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "anne_shirley",
+   "file": "anne_shirley.json",
+   "name": "Anne Shirley",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "gilbert_blythe",
+   "file": "gilbert_blythe.json",
+   "name": "Gilbert Blythe",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "tarzan",
+   "file": "tarzan.json",
+   "name": "Tarzan of the Apes",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "jane_porter",
+   "file": "jane_porter.json",
+   "name": "Jane Porter",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "john_carter",
+   "file": "john_carter.json",
+   "name": "John Carter",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "dejah_thoris",
+   "file": "dejah_thoris.json",
+   "name": "Dejah Thoris",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "rassendyll",
+   "file": "rassendyll.json",
+   "name": "Rudolf Rassendyll",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "princess_flavia",
+   "file": "princess_flavia.json",
+   "name": "Princess Flavia",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "peter_blood",
+   "file": "peter_blood.json",
+   "name": "Peter Blood",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "alan_breck",
+   "file": "alan_breck.json",
+   "name": "Alan Breck Stewart",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "long_john_silver",
+   "file": "long_john_silver.json",
+   "name": "Long John Silver",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "raffles",
+   "file": "raffles.json",
+   "name": "A. J. Raffles",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "ivanhoe",
+   "file": "ivanhoe.json",
+   "name": "Wilfred of Ivanhoe",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "rebecca_ivanhoe",
+   "file": "rebecca_ivanhoe.json",
+   "name": "Rebecca of York",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "robin_hood",
+   "file": "robin_hood.json",
+   "name": "Robin Hood",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "lancelot",
+   "file": "lancelot.json",
+   "name": "Sir Lancelot du Lac",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "guinevere",
+   "file": "guinevere.json",
+   "name": "Queen Guinevere",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "morgan_le_fay",
+   "file": "morgan_le_fay.json",
+   "name": "Morgan le Fay",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "gawain",
+   "file": "gawain.json",
+   "name": "Sir Gawain",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "tristan",
+   "file": "tristan.json",
+   "name": "Tristan of Lyonesse",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "isolde",
+   "file": "isolde.json",
+   "name": "Iseult the Fair",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "odysseus",
+   "file": "odysseus.json",
+   "name": "Odysseus",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "penelope",
+   "file": "penelope.json",
+   "name": "Penelope",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "hector",
+   "file": "hector.json",
+   "name": "Hector",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "helen_of_troy",
+   "file": "helen_of_troy.json",
+   "name": "Helen of Troy",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "psyche",
+   "file": "psyche.json",
+   "name": "Psyche",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "scheherazade",
+   "file": "scheherazade.json",
+   "name": "Scheherazade",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "hua_mulan",
+   "file": "hua_mulan.json",
+   "name": "Hua Mulan",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "hamlet",
+   "file": "hamlet.json",
+   "name": "Hamlet, Prince of Denmark",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "benedick",
+   "file": "benedick.json",
+   "name": "Benedick of Padua",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "beatrice",
+   "file": "beatrice.json",
+   "name": "Beatrice of Messina",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "mark_antony",
+   "file": "mark_antony.json",
+   "name": "Mark Antony",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "cleopatra",
+   "file": "cleopatra.json",
+   "name": "Cleopatra, Queen of Egypt",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "orlando",
+   "file": "orlando.json",
+   "name": "Orlando de Boys",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "rosalind",
+   "file": "rosalind.json",
+   "name": "Rosalind",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "viola",
+   "file": "viola.json",
+   "name": "Viola of Messaline",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "portia",
+   "file": "portia.json",
+   "name": "Portia",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "petruchio",
+   "file": "petruchio.json",
+   "name": "Petruchio",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "katherina",
+   "file": "katherina.json",
+   "name": "Katherina Minola",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "lady_macbeth",
+   "file": "lady_macbeth.json",
+   "name": "Lady Macbeth",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "desdemona",
+   "file": "desdemona.json",
+   "name": "Desdemona",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "titania",
+   "file": "titania.json",
+   "name": "Titania",
+   "gender": "female",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "don_quixote",
+   "file": "don_quixote.json",
+   "name": "Don Quixote de la Mancha",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "faust",
+   "file": "faust.json",
+   "name": "Heinrich Faust",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 9,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "werther",
+   "file": "werther.json",
+   "name": "Werther",
+   "gender": "male",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "lotte",
+   "file": "lotte.json",
+   "name": "Charlotte S.",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 9,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "hedda_gabler",
+   "file": "hedda_gabler.json",
+   "name": "Hedda Gabler",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "nora_helmer",
+   "file": "nora_helmer.json",
+   "name": "Nora Helmer",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "eliza_doolittle",
+   "file": "eliza_doolittle.json",
+   "name": "Eliza Doolittle",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "clarissa_dalloway",
+   "file": "clarissa_dalloway.json",
+   "name": "Clarissa Dalloway",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "orlando_woolf",
+   "file": "orlando_woolf.json",
+   "name": "Orlando",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "stephen_dedalus",
+   "file": "stephen_dedalus.json",
+   "name": "Stephen Dedalus",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "tom_jones",
+   "file": "tom_jones.json",
+   "name": "Tom Jones",
+   "gender": "male",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 11,
+    "dating": 10,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "lord_jim",
+   "file": "lord_jim.json",
+   "name": "Jim",
+   "gender": "male",
+   "seconds": {
+    "friend": 9,
+    "good_friend": 10,
+    "dating": 10,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "ayesha",
+   "file": "ayesha.json",
+   "name": "Ayesha",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 10
+   }
+  },
+  {
+   "id": "diana_warwick",
+   "file": "diana_warwick.json",
+   "name": "Diana Warwick",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 9,
+    "dating": 11,
+    "deep_in_love": 11
+   }
+  },
+  {
+   "id": "maggie_tulliver",
+   "file": "maggie_tulliver.json",
+   "name": "Maggie Tulliver",
+   "gender": "female",
+   "seconds": {
+    "friend": 11,
+    "good_friend": 11,
+    "dating": 11,
+    "deep_in_love": 9
+   }
+  },
+  {
+   "id": "olivia",
+   "file": "olivia.json",
+   "name": "Olivia",
+   "gender": "female",
+   "seconds": {
+    "friend": 10,
+    "good_friend": 10,
+    "dating": 9,
+    "deep_in_love": 9
+   }
+  }
+ ]
+}

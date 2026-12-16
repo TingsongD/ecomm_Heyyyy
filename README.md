@@ -38,3 +38,10 @@ Gifting has two settings in the dashboard: the lowest relationship level at whic
 - Check the files: `node scripts/validate-classics.mjs`
 - Make portraits: `node scripts/make-portraits.mjs <id> [<id> ...]` writes `public/people/<id>-1.jpg` to `-3.jpg` from each sheet's appearance and scenes. Until a character has photos, the app draws their avatar instead.
 - Names on screen use each sheet's `callName` (for example "Lady Macbeth" or "Mr. Darcy") rather than the first word of the full name.
+
+### Stage video messages
+
+Each classic character has four short video message scripts in `server/classics/video-messages/<id>.json`, one per relationship stage: `friend`, `good_friend`, `dating` and `deep_in_love`. They unlock at the app levels Acquainted, Friends, Close and Inseparable. Each line is written to fit its stage but not any particular moment, so it can be sent whenever the match is at that stage. Each entry has the spoken `script`, a one-line `scene` for making the video from the character's portrait, and `estSeconds` (8 to 11). `CLASSICS.VIDEO_MESSAGES` loads them by character id. `server/classics/VIDEO_MESSAGES.md` is the writing brief.
+
+- Check the library: `node scripts/validate-video-messages.mjs` (also runs in `npm test`)
+- Rebuild its index: `node scripts/build-video-messages-index.mjs`
