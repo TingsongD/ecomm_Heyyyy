@@ -1,9 +1,13 @@
-import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { api } from './api.js';
+import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { api, UPLOAD_TIMEOUT } from './api.js';
+import { hasMouse, useSeconds } from './hooks.js';
 import { useMedia, viewPicture } from './media.js';
 import { copyText } from './native.js';
 import Dialog from './Dialog.jsx';
 import { Avatar, Icon, Photos, Scene } from './Art.jsx';
+import { addMessages, callName, withLatest } from './state.js';
+
+const PAGE = 50; // messages fetched at a time
 
 function Postcard({ msg, cost, onUnlock }) {
   const locked = msg.meta.locked;
@@ -30,6 +34,7 @@ async function shrink(file, max = 1280) {
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
   return canvas.toDataURL('image/jpeg', 0.82);
 }
 
@@ -78,11 +83,7 @@ function Voice({ msg }) {
 const MAX_VOICE_SECONDS = 60;
 
 function NoEnergy({ wallet, rules, onWallet, notify }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
+  useSeconds();
   const left = Math.max(0, (wallet.nextEnergyAt || Date.now()) - Date.now());
   const mmss = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
   const refill = () => api('/energy/refill', {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
@@ -105,7 +106,7 @@ const DATE_ART = {
 const momentKind = (t) => (/ are now /.test(t) ? 'level' : /^You went on a date/.test(t) ? 'dated' : /stopped replying|cooled off/.test(t) ? 'cold' : '');
 
 function DateModal({ match, date, onChoose, onClose }) {
-  const first = match.character.callName || match.character.name.split(' ')[0];
+  const first = callName(match.character);
   return (
     <Dialog label={date.title} className="date-modal" onClose={onClose}>
         <div className="date-art">
@@ -115,7 +116,7 @@ function DateModal({ match, date, onChoose, onClose }) {
         <header>
           <p className="eyebrow">A date with {first}</p>
           <h2>{date.title}</h2>
-          <div className="bar" aria-label={`${date.progressPct}% complete`}><i style={{ width: `${date.progressPct}%` }} /></div>
+          <div className="bar" role="progressbar" aria-label="How far the date has got" aria-valuenow={date.progressPct}><i style={{ width: `${date.progressPct}%` }} /></div>
         </header>
         {date.outcome && <p className="outcome">{date.outcome}</p>}
         {date.finished ? (
@@ -140,8 +141,30 @@ function DateModal({ match, date, onChoose, onClose }) {
   );
 }
 
+/** One message. Redrawn only when it changes, so typing in a long chat stays quick. */
+const Message = memo(function Message({ m, receipt, cost, onUnlock }) {
+  if (m.sender === 'system') {
+    const kind = momentKind(m.text);
+    return <p className={`system ${kind}`}>{kind === 'level' && <Icon.heart width="16" height="16" />}{m.text}</p>;
+  }
+  return (
+    <div id={`msg-${m.id}`} className={`msg ${m.sender}`}>
+      {m.kind === 'postcard' ? <Postcard msg={m} cost={cost} onUnlock={() => onUnlock(m.id)} />
+        : m.kind === 'image' ? <Picture msg={m} />
+          : m.kind === 'voice' ? <Voice msg={m} />
+            : m.kind === 'offer' ? <Offer msg={m} />
+              : <p className="bubble">{m.text}</p>}
+      {receipt && <small className="receipt">{m.seen ? 'Read' : 'Sent'}</small>}
+    </div>
+  );
+});
+
 const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
-  const [messages, setMessages] = useState([]);
+  // `more` says older messages are still on the server.
+  const [{ messages, more }, setThread] = useState({ messages: [], more: false });
+  const setMessages = useCallback((change) => setThread((t) => ({ ...t, messages: change(t.messages) })), []);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState('');
   const draftKey = `wl-draft-${match.id}`;
   const [text, setText] = useState(() => sessionStorage.getItem(draftKey) || '');
   const queueKey = `wl-queued-${match.id}`;
@@ -156,6 +179,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   // The recording in progress: { recorder, seconds }, or null.
   const [rec, setRec] = useState(null);
   const recRef = useRef(null);
+  // A recording that did not go through, kept so nobody has to say it all again.
+  const [unsent, setUnsent] = useState(null);
   const stopVoice = (keep) => {
     const r = recRef.current;
     if (!r) return;
@@ -208,17 +233,35 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const [reporting, setReporting] = useState(false);
   const panel = sub === 'profile';
   const setPanel = (open) => onSub(open ? 'profile' : null);
-  const endRef = useRef(null);
+  const listRef = useRef(null);
+  const innerRef = useRef(null);
+  const stick = useRef(true); // the reader is at the newest message, so the list follows along
+  const keep = useRef(null); // where they were, while older messages are put in above
+  const [away, setAway] = useState(false);
   const c = match.character;
-  const first = c.callName || c.name.split(' ')[0];
+  const first = callName(c);
+  const dates = match.dates || [];
 
   const markRead = useCallback(() => api(`/chat/${match.id}/read`, {}).catch(() => {}), [match.id]);
-  const load = useCallback(() => api(`/chat/${match.id}/messages`).then((d) => {
-    setMessages(d.messages);
+  const load = useCallback(() => api(`/chat/${match.id}/messages?limit=${PAGE}`).then((d) => {
+    setThread((t) => withLatest(t.messages, d, t.more));
+    setLoaded(true);
+    setFailed('');
     onMatch({ ...d.match, unread: 0 });
-    markRead();
-  }), [match.id, markRead, onMatch]);
+    if (d.match.unread) markRead();
+  }).catch((e) => setFailed(e.message)), [match.id, markRead, onMatch]);
   useEffect(() => { load(); }, [load]);
+
+  const older = useRef(false);
+  const loadOlder = () => {
+    const list = listRef.current;
+    if (older.current || !more || !messages.length) return;
+    older.current = true;
+    api(`/chat/${match.id}/messages?limit=${PAGE}&before=${messages[0].id}`).then((d) => {
+      keep.current = { height: list.scrollHeight, top: list.scrollTop };
+      setThread((t) => ({ messages: [...d.messages.filter((m) => m.id < (t.messages[0]?.id ?? Infinity)), ...t.messages], more: d.more }));
+    }).catch((e) => notify(e.message)).finally(() => { older.current = false; });
+  };
 
   // Each chat keeps its own unsent draft, across chat switches and reloads.
   useEffect(() => {
@@ -227,11 +270,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; }
   }, [text, draftKey]);
 
-  const add = (list) => setMessages((ms) => [...ms.filter((m) => !list.some((n) => n.id === m.id)), ...list]);
+  const add = (list) => setMessages((ms) => addMessages(ms, list));
 
   useImperativeHandle(ref, () => ({
     reload: load,
-    onRead: (id) => id === match.id && setMessages((ms) => ms.map((m) => (m.sender === 'user' ? { ...m, seen: true } : m))),
+    onRead: (id) => id === match.id && setMessages((ms) => ms.map((m) => (m.sender === 'user' && !m.seen ? { ...m, seen: true } : m))),
     onEvent: (d) => {
       if (d.matchId !== match.id) return;
       add(d.messages);
@@ -240,18 +283,52 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
         setDelta({ n: d.delta, key: Date.now() });
         setTimeout(() => setDelta(null), 2200);
       }
-      if (!document.hidden) markRead();
+      if (d.messages.length && !document.hidden) markRead();
     },
   }));
 
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages.length, typing]);
+  const toEnd = () => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+  const newest = messages[messages.length - 1];
+  useLayoutEffect(() => {
+    // Older messages went in above: stay on the one being read.
+    if (keep.current && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight - keep.current.height + keep.current.top;
+      keep.current = null;
+    }
+  }, [messages[0]?.id]);
+  useLayoutEffect(() => {
+    // Something new: follow it, unless they have scrolled up to read. Their own message always shows.
+    if (newest?.sender === 'user') stick.current = true;
+    if (stick.current) toEnd();
+  }, [newest?.id, typing, queued]);
+  useEffect(() => {
+    // A picture that finishes loading, or the keyboard opening, must not push the newest message out of sight.
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const watch = new ResizeObserver(() => { if (stick.current && !keep.current) toEnd(); });
+    watch.observe(listRef.current);
+    watch.observe(innerRef.current);
+    return () => watch.disconnect();
+  }, []);
+  const onScroll = () => {
+    const el = listRef.current;
+    const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stick.current = left < 80;
+    setAway(left > 400);
+    if (el.scrollTop < 300) loadOlder();
+  };
 
   const send = async (payload) => {
     if (busy) {
       if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
       return;
     }
-    if (typing && payload.voice) return notify(`Wait for ${first} to finish, then record again.`);
+    if (typing && payload.voice) {
+      setUnsent(payload.voice);
+      return notify(`${first} is still writing. Send your recording when they finish.`);
+    }
     if (typing && payload.image) return notify(`Wait for ${first} to finish, then send the picture.`);
     if (typing) {
       // Held until the reply lands, then sent.
@@ -260,26 +337,34 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     }
     setBusy(true);
     try {
-      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId, image: payload.image, voice: payload.voice });
+      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId, image: payload.image, voice: payload.voice }, 'POST', payload.image || payload.voice ? { timeout: UPLOAD_TIMEOUT } : {});
       setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
       onWallet(d.wallet);
       if (payload.queued) setQueued(null);
       else if (!payload.voice && (payload.image || payload.text === text)) setText('');
       if (payload.image) setImage(null);
+      if (payload.voice) setUnsent(null);
     } catch (e) {
       const waiting = e.message.startsWith('Wait for the reply');
       if (payload.queued && (waiting || text)) {
         // Stays queued (and stored) until it goes through: more reply parts are coming, or the box holds a newer draft.
         setTimeout(() => setRetry((n) => n + 1), waiting ? 1200 : 5000);
         if (!waiting) notify(e.message);
+      } else if (waiting && payload.text && !payload.image) {
+        // Two quick messages in a row: the second waits its turn, like one written while they type.
+        setQueued(payload.text);
+        setText((t) => (t === payload.text ? '' : t));
       } else {
         if (payload.queued) setQueued(null);
         if (payload.text) setText((t) => t || payload.text);
+        // Only when trying again can help: not for one with no words in it, or one that is too long.
+        if (payload.voice) setUnsent(e.offline || e.status >= 500 || e.status === 409 ? payload.voice : null);
         notify(e.message);
       }
     }
     setBusy(false);
-    boxRef.current?.focus();
+    // On a phone, tapping an answer or sending a picture should not open the keyboard.
+    if (hasMouse()) boxRef.current?.focus();
   };
 
   const submit = () => {
@@ -295,21 +380,21 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (queued == null) sessionStorage.removeItem(queueKey); else sessionStorage.setItem(queueKey, queued);
   }, [queued, queueKey]);
 
-  const unlock = (id) => api(`/messages/${id}/unlock`, {})
+  const unlock = useCallback((id) => api(`/messages/${id}/unlock`, {})
     .then((d) => {
-      add([]); setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet);
+      setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet);
       // Bring the caption into view and hand the keyboard back to the message box.
       setTimeout(() => {
         document.getElementById(`msg-${id}`)?.scrollIntoView({ block: 'nearest' });
-        boxRef.current?.focus({ preventScroll: true });
+        if (hasMouse()) boxRef.current?.focus({ preventScroll: true });
       }, 50);
     })
-    .catch((e) => notify(e.message));
+    .catch((e) => notify(e.message)), [setMessages, onWallet, notify]);
 
   const startDate = (idx) => api(`/date/${match.id}/start`, { idx })
     .then((d) => {
       setDate(d.date); onWallet(d.wallet); onSub('date');
-      onMatch({ ...match, dates: match.dates.map((x) => ({ ...x, active: x.idx === d.date.idx })) });
+      onMatch({ ...match, dates: dates.map((x) => ({ ...x, active: x.idx === d.date.idx })) });
     })
     .catch((e) => notify(e.message));
   const closeDate = () => { setDate(null); onSub(null); load(); };
@@ -335,9 +420,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     .then((d) => { add([d.message]); onMatch(d.match); onWallet(d.wallet); })
     .catch((e) => notify(e.message));
 
-  const last = messages[messages.length - 1];
-  const choices = !typing && last?.sender === 'character' ? last.meta.choices : null;
-  const lastMine = [...messages].reverse().find((m) => m.sender === 'user');
+  const choices = !typing && newest?.sender === 'character' ? newest.meta.choices : null;
+  const lastMine = messages.findLast((m) => m.sender === 'user');
   const lvl = match.level;
   const span = lvl.next ? lvl.next.min - lvl.min : 1;
   const pct = lvl.next ? Math.round(((match.score - lvl.min) / span) * 100) : 100;
@@ -347,37 +431,32 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     <main className={`chat ${panel ? 'panel-open' : ''}`}>
       <section className="thread">
         <header className="chat-head">
-          <Avatar look={c.look} photo={c.photos[0]} size={44} />
+          <Avatar look={c.look} photo={c.photos?.[0]} size={44} />
           <div className="chat-title">
             <h1>{c.name}</h1>
-            <p className="muted">{typing ? 'typing…' : c.role}</p>
+            <p className="muted">{typing ? 'typing…' : c.role || '\u00a0'}</p>
           </div>
           <span className="level-pill">{lvl.name}</span>
           <button className="btn small icon-btn" aria-label={`Report a reply from ${first}`} title="Report a reply" onClick={() => setReporting(true)}><Icon.flag /></button>
           <button className="btn small panel-toggle" aria-expanded={panel} onClick={() => setPanel(!panel)}>{panel ? 'Close' : 'Profile'}</button>
         </header>
 
-        <div className="messages" aria-live="polite">
-          <p className="day">You matched with {first}</p>
-          {messages.map((m) => (
-            m.sender === 'system' ? (
-              <p key={m.id} className={`system ${momentKind(m.text)}`}>{momentKind(m.text) === 'level' && <Icon.heart width="16" height="16" />}{m.text}</p>
-            ) : (
-              <div key={m.id} id={`msg-${m.id}`} className={`msg ${m.sender}`}>
-                {m.kind === 'postcard'
-                  ? <Postcard msg={m} cost={rules.unlockCost} onUnlock={() => unlock(m.id)} />
-                  : m.kind === 'image' ? <Picture msg={m} />
-                    : m.kind === 'voice' ? <Voice msg={m} />
-                    : m.kind === 'offer' ? <Offer msg={m} />
-                    : <p className="bubble">{m.text}</p>}
-                {m === lastMine && <small className="receipt">{m.seen ? 'Read' : 'Sent'}</small>}
+        <div className="messages" ref={listRef} onScroll={onScroll} role="log" aria-label={`Messages with ${first}`} aria-busy={!loaded} tabIndex={-1}>
+          <div className="messages-in" ref={innerRef}>
+            {more ? <button type="button" className="link earlier" onClick={loadOlder}>Show earlier messages</button>
+              : loaded && <p className="day">You matched with {first}</p>}
+            {failed && !messages.length && (
+              <div className="day">
+                <p>{failed}</p>
+                <button type="button" className="btn small" onClick={load}>Try again</button>
               </div>
-            )
-          ))}
-          {queued != null && <div className="msg user"><p className="bubble queued">{queued}</p><small className="receipt">Sends after {first} replies</small></div>}
-          {typing && <div className="msg character"><p className="bubble dots" aria-label={`${first} is typing`}><i /><i /><i /></p></div>}
-          <div ref={endRef} />
+            )}
+            {messages.map((m) => <Message key={m.id} m={m} receipt={m === lastMine} cost={rules.unlockCost} onUnlock={unlock} />)}
+            {queued != null && <div className="msg user"><p className="bubble queued">{queued}</p><small className="receipt">Sends after {first} replies</small></div>}
+            {typing && <div className="msg character"><p className="bubble dots"><span className="sr-only">{first} is typing</span><i /><i /><i /></p></div>}
+          </div>
         </div>
+        {away && <button type="button" className="btn small to-latest" onClick={() => { stick.current = true; toEnd(); }}>Newest messages</button>}
 
         {match.ended ? (
           <div className="composer ended">
@@ -399,7 +478,14 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             {image && (
               <div className="attached">
                 <img src={image} alt="Picture to send" />
-                <button type="button" className="btn small" onClick={() => { setImage(null); boxRef.current?.focus(); }}>Remove picture</button>
+                <button type="button" className="btn small" onClick={() => { setImage(null); if (hasMouse()) boxRef.current?.focus(); }}>Remove picture</button>
+              </div>
+            )}
+            {unsent && !rec && (
+              <div className="attached unsent" role="status">
+                <span>Your voice message was not sent.</span>
+                <button type="button" className="btn primary small" disabled={busy || noEnergy} onClick={() => send({ voice: unsent })}>Try again</button>
+                <button type="button" className="btn small" onClick={() => setUnsent(null)}>Delete</button>
               </div>
             )}
             {rec ? (
@@ -411,7 +497,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
               </div>
             ) : (
               <div className="composer-row">
-                <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; boxRef.current?.focus(); }} />
+                <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; if (hasMouse()) boxRef.current?.focus(); }} />
                 <button type="button" className="btn attach" disabled={noEnergy} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
                 <button type="button" className="btn attach" disabled={noEnergy || busy || !!image || queued != null} aria-label="Record a voice message" title="Record a voice message" onClick={startVoice}><Icon.mic /></button>
                 <textarea
@@ -429,9 +515,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                     const file = [...e.clipboardData.files].find((f) => f.type.startsWith('image/'));
                     if (file) { e.preventDefault(); attach(file); }
                   }}
-                  autoFocus
+                  aria-label={`Message ${first}`}
+                  enterKeyHint="send"
+                  autoFocus={hasMouse()}
                 />
-                <button className="btn primary send" disabled={(!text.trim() && !image) || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
+                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && !image) || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
             </div>
             )}
           </form>
@@ -440,8 +528,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
 
       <aside className="profile" aria-label={`${first}'s profile`}>
         <button className="btn small profile-close" onClick={() => setPanel(false)}>Close</button>
-        <Avatar look={c.look} photo={c.photos[0]} size={112} />
-        <h2>{c.name}, {c.age}</h2>
+        <Avatar look={c.look} photo={c.photos?.[0]} size={112} />
+        <h2>{c.name}{c.age ? `, ${c.age}` : ''}</h2>
         <p className="muted">{c.role}</p>
         <Photos character={c} />
 
@@ -450,7 +538,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             <b>{lvl.name}</b>
             {delta && <span key={delta.key} className={`delta ${delta.n > 0 ? 'up' : 'down'}`}>{delta.n > 0 ? `+${delta.n}` : delta.n}</span>}
           </div>
-          <div className="bar"><i style={{ width: `${pct}%` }} /></div>
+          <div className="bar" role="progressbar" aria-label={lvl.next ? `Progress to ${lvl.next.name}` : 'Closeness'} aria-valuenow={pct}><i style={{ width: `${pct}%` }} /></div>
           <p className="muted small">
             {lvl.next ? `${lvl.next.min - match.score} points to ${lvl.next.name}` : 'As close as it gets.'}
           </p>
@@ -470,7 +558,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
           </details>
         </section>
 
-        {match.dates.map((dt) => (
+        {dates.map((dt) => (
           <section className="date-card" key={dt.idx}>
             <p className="eyebrow">{dt.idx ? 'Second date' : 'Date'}</p>
             <h3>{dt.title}</h3>
@@ -483,7 +571,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
               <p className="muted small"><Icon.lock width="12" height="12" /> Unlocks when you are {levels[dt.minLevel].name}{dt.gems ? ` · ${dt.gems} gems` : ''}.</p>
             ) : (
               <>
-                <button className="btn primary" disabled={match.ended || match.dates.some((x) => x.active)} onClick={() => startDate(dt.idx)}>
+                <button className="btn primary" disabled={match.ended || dates.some((x) => x.active)} onClick={() => startDate(dt.idx)}>
                   {dt.completed ? `Replay · ${rules.dateEnergy} energy` : `Go · ${rules.dateEnergy} energy${dt.gems ? ` + ${dt.gems} gems` : ''}`}
                 </button>
                 {dt.completed > 0 && <p className="muted small">A replay is for the story: it adds no points.</p>}
@@ -494,7 +582,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
 
         <h3>About</h3>
         <p>{c.bio}</p>
-        <div className="chips">{c.interests.map((i) => <span key={i} className="chip static">{i}</span>)}</div>
+        <div className="chips">{(c.interests || []).map((i) => <span key={i} className="chip static">{i}</span>)}</div>
       </aside>
 
       {date && <DateModal match={match} date={date} onChoose={chooseDate} onClose={closeDate} />}

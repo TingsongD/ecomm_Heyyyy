@@ -47,21 +47,31 @@ export function apnsSender(env = process.env) {
     async send(deviceToken, { title, body, data, badge }) {
       const payload = JSON.stringify({ aps: { alert: { title, body }, sound: 'default', ...(badge != null ? { badge } : {}), 'thread-id': data?.matchId ? `chat-${data.matchId}` : undefined }, ...data });
       return new Promise((resolve) => {
-        const req = connect().request({
-          ':method': 'POST', ':path': `/3/device/${deviceToken}`, authorization: `bearer ${auth()}`,
-          'apns-topic': env.APNS_BUNDLE_ID, 'apns-push-type': 'alert', 'apns-priority': '10',
-          'content-type': 'application/json',
-        });
+        // Every failure resolves: a push that cannot be sent must never stop the server.
+        const fail = (reason) => resolve({ ok: false, gone: false, reason });
+        let req;
+        try {
+          req = connect().request({
+            ':method': 'POST', ':path': `/3/device/${deviceToken}`, authorization: `bearer ${auth()}`,
+            'apns-topic': env.APNS_BUNDLE_ID, 'apns-push-type': 'alert', 'apns-priority': '10',
+            'content-type': 'application/json',
+          });
+        } catch (e) {
+          session = null;
+          return fail(e.message);
+        }
         let status = 0;
         let text = '';
         req.on('response', (h) => { status = h[':status']; });
         req.on('data', (d) => { text += d; });
         req.on('end', () => {
-          const reason = text ? JSON.parse(text).reason : '';
+          let reason = '';
+          try { reason = text ? JSON.parse(text).reason : ''; } catch { reason = text.slice(0, 80); }
           // The token belongs to an app that was deleted or a different environment.
           resolve({ ok: status === 200, gone: status === 410 || ['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic'].includes(reason), status, reason });
         });
-        req.on('error', (e) => resolve({ ok: false, gone: false, reason: e.message }));
+        req.on('error', (e) => fail(e.message));
+        req.on('close', () => fail('closed'));
         req.setTimeout(10000, () => req.close());
         req.end(payload);
       });

@@ -1,0 +1,105 @@
+// Opens the running website in a real browser, on a phone-sized and a computer-sized screen, and does what a new player
+// does: sign up, like someone, chat, reload, lose the connection and get it back. Fails on any page error.
+// Usage: node scripts/smoke-web.mjs [address] [folder for pictures]   (needs Google Chrome on the machine)
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+
+const base = process.argv[2] || 'http://localhost:3000';
+const out = process.argv[3] || 'web-smoke';
+fs.mkdirSync(out, { recursive: true });
+
+const SCREENS = {
+  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  computer: { viewport: { width: 1280, height: 800 } },
+};
+const problems = [];
+const notes = [];
+const browser = await chromium.launch({ channel: 'chrome' });
+
+for (const [name, screen] of Object.entries(SCREENS)) {
+  const context = await browser.newContext(screen);
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  let online = true;
+  const wrong = (what) => { if (online) problems.push(`${name}: ${what}`); };
+  page.on('pageerror', (e) => wrong(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') wrong(m.text()); });
+  page.on('response', (r) => { if (r.status() >= 400) wrong(`${r.status()} ${r.url()}`); });
+  const shot = (what) => page.screenshot({ path: path.join(out, `${name}-${what}.png`) });
+  try {
+    await page.goto(base);
+    await page.getByLabel("what's your name").waitFor();
+    const [paint, bytes] = await page.evaluate(async () => {
+      await document.fonts.ready;
+      const all = [...performance.getEntriesByType('resource'), ...performance.getEntriesByType('navigation')];
+      return [Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime || 0), all.reduce((n, r) => n + r.transferSize, 0)];
+    });
+    notes.push(`${name}: first paint ${paint} ms, ${Math.round(bytes / 1024)} KB downloaded`);
+    await shot('1-welcome');
+    await page.getByLabel("what's your name").fill('Ada');
+    await page.getByRole('button', { name: 'music', exact: true }).click();
+    await page.getByRole('button', { name: "Let's go" }).click();
+
+    const like = page.getByRole('button', { name: /^Like / });
+    await like.waitFor();
+    await page.waitForTimeout(600);
+    await shot('2-discover');
+    // Pass on one by dragging the card, then like the next.
+    const card = page.locator('article.card');
+    const first = await card.locator('h2').textContent();
+    const box = await card.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 160, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction((n) => document.querySelector('article.card h2')?.textContent !== n, first);
+    await like.click();
+    await page.getByRole('button', { name: 'Say hi' }).click();
+
+    const theirs = page.locator('.msg.character .bubble:not(.dots)');
+    await theirs.first().waitFor();
+    await page.getByRole('textbox').fill('hello there, how is your evening?');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.msg.character .bubble:not(.dots)').length > 1);
+    await shot('3-chat');
+
+    // Nothing hangs over the edge of the screen, and the message box is on it.
+    const layout = await page.evaluate(() => {
+      const c = document.querySelector('.composer').getBoundingClientRect();
+      return { wide: document.documentElement.scrollWidth - innerWidth, below: Math.round(c.bottom - innerHeight) };
+    });
+    if (layout.wide > 0 || layout.below > 1) problems.push(`${name}: the chat does not fit the screen ${JSON.stringify(layout)}`);
+
+    // The connection drops and comes back.
+    await page.waitForFunction(() => !document.querySelector('.dots'));
+    online = false;
+    await context.setOffline(true);
+    await page.getByRole('textbox').fill('are you still there?');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByText('Could not reach Wavelength').waitFor();
+    if ((await page.getByRole('textbox').inputValue()) !== 'are you still there?') problems.push(`${name}: an unsent message was lost`);
+    await context.setOffline(false);
+    await page.waitForTimeout(500);
+    online = true;
+    const before = await theirs.count();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.waitForFunction((n) => document.querySelectorAll('.msg.character .bubble:not(.dots)').length > n, before);
+
+    // On a wide screen the profile is always there, beside the chat.
+    const profile = page.getByRole('button', { name: 'Profile', exact: true });
+    if (await profile.isVisible()) await profile.click();
+    await page.waitForTimeout(500);
+    await shot('4-profile');
+    await page.reload();
+    await theirs.first().waitFor();
+  } catch (e) {
+    problems.push(`${name}: ${e.message.split('\n').slice(0, 4).join(' ')}`);
+    await shot('stopped-here').catch(() => {});
+  }
+  await context.close();
+}
+await browser.close();
+for (const n of notes) console.log(`::notice::${n}`);
+for (const p of new Set(problems)) console.log(`::error::${p}`);
+process.exit(problems.length ? 1 : 0);

@@ -1,5 +1,6 @@
-import { viewPicture } from './media.js';
-import React from 'react';
+import { photoUrl, viewPicture } from './media.js';
+import React, { useState } from 'react';
+import { callName } from './state.js';
 
 const HAIR = {
   short: (c) => <path d="M28 42c-2-20 12-30 22-30s25 9 22 30c-3-9-9-14-22-14s-19 5-22 14z" fill={c} />,
@@ -58,16 +59,19 @@ const MOTIFS = {
 /** A character's profile photo, or the drawn avatar when they have none. */
 export function Avatar({ look, photo, size = 48, square = false, className = '' }) {
   const { bg, skin, hair, style, top, extra, face, brow, eyes, mouth, motif } = look;
-  if (photo) {
+  const [broken, setBroken] = useState(null);
+  if (photo && broken !== photo) {
     const small = typeof size === 'number' && size <= 160;
     return (
       <img
         className={`avatar ${className}`}
-        src={small ? photo.replace('.jpg', '-s.jpg') : photo}
+        src={photoUrl(photo, small)}
         width={size}
         height={size}
         alt=""
+        decoding="async"
         draggable="false"
+        onError={() => setBroken(photo)}
         style={{ borderRadius: square ? 0 : '50%', objectFit: 'cover', background: bg }}
       />
     );
@@ -268,25 +272,26 @@ const SCENES = {
 
 /** The character's other profile photos; each opens full size. */
 export function Photos({ character }) {
-  const first = character.callName || character.name.split(' ')[0];
+  const first = callName(character);
+  if (!character.photos?.length) return null;
   return (
     <div className="photos">
       {character.photos.map((p, i) => (
-        <a key={p} href={p} target="_blank" rel="noreferrer" aria-label={`Open photo ${i + 1} of ${first}`} onClick={(e) => viewPicture(e, p, `${first}, photo ${i + 1}`)}>
-          <img src={p.replace('.jpg', '-s.jpg')} alt={`${first}, photo ${i + 1}`} loading="lazy" />
+        <a key={p} href={photoUrl(p)} target="_blank" rel="noreferrer" aria-label={`Open photo ${i + 1} of ${first}`} onClick={(e) => viewPicture(e, photoUrl(p), `${first}, photo ${i + 1}`)}>
+          <img src={photoUrl(p, true)} alt={`${first}, photo ${i + 1}`} width="320" height="320" loading="lazy" decoding="async" />
         </a>
       ))}
     </div>
   );
 }
 
-export function Scene({ name }) {
+export const Scene = React.memo(function Scene({ name }) {
   return (
     <svg viewBox="0 0 320 200" width="100%" role="img" aria-label="Photo">
       {SCENES[name] || SCENES.sea}
     </svg>
   );
-}
+});
 
 export const Icon = {
   flag: (p) => <svg viewBox="0 0 24 24" width="18" height="18" {...p}><path d="M5 21V4h11l-1.500 4L16 12H7v9z" fill="currentColor" /></svg>,
@@ -314,8 +319,9 @@ export const Icon = {
 export function Rise({ children }) {
   const words = String(children).split(' ');
   return (
-    <span className="rise" aria-label={String(children)}>
-      {words.map((w, i) => <span key={i} aria-hidden="true" style={{ '--i': i }}>{w}{i < words.length - 1 ? '\u00a0' : ''}</span>)}
+    <span className="rise">
+      <span className="sr-only">{String(children)}</span>
+      {words.map((w, i) => <span key={i} className="word" aria-hidden="true" style={{ '--i': i }}>{w}{i < words.length - 1 ? '\u00a0' : ''}</span>)}
     </span>
   );
 }

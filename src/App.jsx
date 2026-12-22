@@ -5,8 +5,9 @@ import Discover from './Discover.jsx';
 import Chat from './Chat.jsx';
 import Dialog from './Dialog.jsx';
 import { openEvents } from './events.js';
+import { hasMouse, useQuery, useSeconds } from './hooks.js';
 import { onView } from './media.js';
-import { typingOf } from './state.js';
+import { callName, localWallet, typingOf, walletAt, walletChangesAt, withMatch, withMatches } from './state.js';
 import { isNative, SITE, PUSH_ENABLED, platform, hideSplash, onBackButton, onAppState, setupPush, clearBadge, clearToken, openPage, haptic } from './native.js';
 
 /** The screen lives in the address (#/discover, #/chat/12, #/chat/12/profile) so reload, Back and Forward keep it. */
@@ -25,22 +26,30 @@ function useStored(key, initial) {
   return [value, setValue];
 }
 
+const Legal = ({ children, path }) => (
+  <a href={`${SITE}${path}`} target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); openPage(`${SITE}${path}`); }}>{children}</a>
+);
 
-function Onboarding({ interests, onDone }) {
+function Onboarding({ interests, characters, onDone }) {
   const [name, setName] = useStored('wl-name', '');
   const [picked, setPicked] = useStored('wl-interests', []);
   const [error, setError] = useState('');
   // The apps ask for an adult and for a clear yes before anything is shared with the AI model.
   const [adult, setAdult] = useState(false);
   const [aiOk, setAiOk] = useState(null);
+  const [busy, setBusy] = useState(false);
   const ready = name.trim() && (!isNative || (adult && aiOk !== null));
   const toggle = (i) => setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i]));
   const submit = async (e) => {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
     try {
       onDone((await api('/onboarding', { name, interests: picked, ...(isNative ? { aiOk } : {}) })).me);
     } catch (err) {
       setError(err.message);
+      setBusy(false);
     }
   };
   return (
@@ -49,12 +58,12 @@ function Onboarding({ interests, onDone }) {
         <div className="brand brand-lg"><Icon.logo width="44" height="44" /> Wavelength</div>
         <h1><Rise>Make the first move. They always write back.</Rise></h1>
         <p className="muted">
-          Six characters, zero small talk you don't want. Like who you like, say what you mean, and see where it goes.
+          {characters ? `${characters} characters` : 'Characters'}, zero small talk you don't want. Like who you like, say what you mean, and see where it goes.
         </p>
         <label htmlFor="name">First things first: what's your name?</label>
-        <input id="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} placeholder="Your name" autoFocus />
-        <label>What are you into? <span className="muted">We'll introduce your kind of people first.</span></label>
-        <div className="chips">
+        <input id="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} placeholder="Your name" autoComplete="given-name" enterKeyHint="done" autoFocus={hasMouse()} />
+        <p className="field-label" id="into">What are you into? <span className="muted">We'll introduce your kind of people first.</span></p>
+        <div className="chips" role="group" aria-labelledby="into">
           {interests.map((i) => (
             <button type="button" key={i} className={`chip ${picked.includes(i) ? 'on' : ''}`} onClick={() => toggle(i)} aria-pressed={picked.includes(i)}>
               {i}
@@ -77,34 +86,29 @@ function Onboarding({ interests, onDone }) {
             </fieldset>
             <label className="check">
               <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
-              <span>I am 18 or older and agree to the <a href={`${SITE}/terms.html`} onClick={(e) => { e.preventDefault(); openPage(`${SITE}/terms.html`); }}>terms</a> and <a href={`${SITE}/privacy.html`} onClick={(e) => { e.preventDefault(); openPage(`${SITE}/privacy.html`); }}>privacy policy</a>.</span>
+              <span>I am 18 or older and agree to the <Legal path="/terms.html">terms</Legal> and <Legal path="/privacy.html">privacy policy</Legal>.</span>
             </label>
           </>
         )}
-        {error && <p className="error">{error}</p>}
-        <button className="btn primary big" disabled={!ready}>Let's go</button>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="btn primary big" disabled={!ready || busy}>Let's go</button>
         <p className="muted small hint">{ready ? 'Interests are optional.' : isNative && name.trim() ? 'Choose how replies are written and confirm you are 18 or older.' : 'Enter a name to continue. Interests are optional.'}</p>
+        {!isNative && (
+          <p className="muted small hint">
+            For adults. The characters are fictional and their replies are written by software. <Legal path="/privacy.html">Privacy</Legal> · <Legal path="/terms.html">Terms</Legal>
+          </p>
+        )}
       </form>
     </main>
   );
 }
 
 function Wallet({ wallet, rules, onWallet, notify }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
+  useSeconds();
   const left = wallet.nextEnergyAt ? Math.max(0, wallet.nextEnergyAt - Date.now()) : 0;
-  useEffect(() => {
-    if (wallet.nextEnergyAt && left === 0) api('/me').then((d) => onWallet(d.me.wallet)).catch(() => {});
-  }, [left === 0, wallet.nextEnergyAt]);
   const act = (path) => api(path, {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
   const untilClaim = Math.max(0, (wallet.nextClaimAt || 0) - Date.now());
   const claimIn = untilClaim >= 3600000 ? `${Math.floor(untilClaim / 3600000)}h ${Math.floor(untilClaim / 60000) % 60}m` : `${Math.ceil(untilClaim / 60000)}m`;
-  useEffect(() => {
-    if (!wallet.canClaim && wallet.nextClaimAt && untilClaim === 0) api('/me').then((d) => onWallet(d.me.wallet)).catch(() => {});
-  }, [untilClaim === 0]);
   const mmss = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
   return (
     <section className="wallet" aria-label="Energy and gems">
@@ -144,11 +148,13 @@ export default function App() {
   const [settings, setSettings] = useState(false);
   const [viewing, setViewing] = useState(null);
   const [offline, setOffline] = useState(false);
-  // The apps pause the live stream in the background, so new messages arrive as notifications instead.
+  // The live stream pauses in the background. In the apps, new messages arrive as notifications instead.
   const [foreground, setForeground] = useState(true);
   const chatRef = useRef(null);
   const viewRef = useRef(view);
   viewRef.current = view;
+  // On a phone the wallet and account links sit in a menu, and are only built while it is open.
+  const narrow = useQuery('(max-width: 820px)');
 
   // `replace` swaps the current history entry (closing a panel); otherwise Back returns to the previous screen.
   const setView = useCallback((v, replace = false) => {
@@ -163,28 +169,36 @@ export default function App() {
     return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync); };
   }, []);
 
+  const toastTimer = useRef(null);
   const notify = useCallback((msg) => {
+    // Each message gets its full time on screen, even right after another.
+    clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => setToast(''), 3500);
+    toastTimer.current = setTimeout(() => setToast(''), 3500);
   }, []);
-  const setWallet = useCallback((wallet) => setMe((m) => ({ ...m, wallet })), []);
+  const setWallet = useCallback((wallet) => setMe((m) => ({ ...m, wallet: localWallet(wallet, Date.now()) })), []);
+  const takeMe = useCallback((next) => setMe({ ...next, wallet: localWallet(next.wallet, Date.now()) }), []);
+  // Energy that has come back is added here when it is due, so the phone does not have to ask the server for it.
+  const regenMs = boot?.rules.regenMs;
+  const wallet = me?.wallet;
+  useEffect(() => {
+    const at = wallet ? walletChangesAt(wallet) : Infinity;
+    if (at === Infinity) return undefined;
+    const t = setTimeout(() => setMe((m) => ({ ...m, wallet: walletAt(m.wallet, regenMs, Date.now()) })), Math.min(2 ** 31 - 1, Math.max(0, at - Date.now()) + 50));
+    return () => clearTimeout(t);
+  }, [wallet, regenMs, foreground]);
   // Typing follows the server's list, so a reply that landed while the app was away or the stream was down does not stay stuck.
   const loadMatches = useCallback(() => api('/matches').then((d) => {
-    setMatches(d.matches);
+    setMatches((old) => withMatches(old, d.matches));
     setTyping(typingOf(d.matches));
   }), []);
-  const upsertMatch = useCallback((match) => {
-    setMatches((list) => {
-      const rest = list.filter((m) => m.id !== match.id);
-      return [match, ...rest].sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
-    });
-  }, []);
+  const upsertMatch = useCallback((match) => setMatches((list) => withMatch(list, match)), []);
 
   const start = useCallback(() => {
     setOffline(false);
     api('/me').then((d) => {
       setBoot(d);
-      setMe(d.me);
+      takeMe(d.me);
       return api('/matches');
     }).then((d) => {
       setMatches(d.matches);
@@ -193,14 +207,34 @@ export default function App() {
       const at = readView();
       const known = at.name === 'discover' || (at.name === 'chat' && d.matches.some((m) => m.id === at.id));
       if (!known) setView(d.matches.length ? { name: 'chat', id: d.matches[0].id } : { name: 'discover' }, true);
-    }).catch(() => setOffline(true)).finally(hideSplash);
+    }).catch(() => setOffline(true));
   }, []);
-  useEffect(() => { start(); }, [start]);
+  // The app's own start screen takes over from the phone's as soon as it is drawn. Waiting for the server here left
+  // people on a frozen splash screen when the connection was bad.
+  useEffect(() => { hideSplash(); start(); }, [start]);
+  useEffect(() => {
+    if (!offline) return undefined;
+    window.addEventListener('online', start);
+    return () => window.removeEventListener('online', start);
+  }, [offline, start]);
 
   // Native: Android's Back button, the app going to the background, tapped notifications and the full-screen viewer.
   useEffect(() => {
     const undo = [onBackButton(), onAppState((on) => { setForeground(on); if (on) clearBadge(); }), Promise.resolve(onView(setViewing))];
     return () => undo.forEach((p) => p.then((f) => f?.()));
+  }, []);
+  // On the website, a tab left in the background for a minute closes its live stream and catches up when it is looked at
+  // again. A browser allows only a few open streams per site, and a phone's battery pays for each one.
+  useEffect(() => {
+    if (isNative) return undefined;
+    let t = null;
+    const change = () => {
+      clearTimeout(t);
+      if (document.hidden) t = setTimeout(() => setForeground(false), 60000);
+      else setForeground(true);
+    };
+    document.addEventListener('visibilitychange', change);
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', change); };
   }, []);
   const hasMatch = matches.length > 0;
   useEffect(() => {
@@ -213,28 +247,28 @@ export default function App() {
   // Live events, with polling as a fallback when the stream is down.
   useEffect(() => {
     if (!me?.onboarded || !foreground) return undefined;
-    if (isNative) { loadMatches().catch(() => {}); chatRef.current?.reload(); }
+    const catchUp = () => { loadMatches().catch(() => {}); chatRef.current?.reload(); };
     const es = openEvents();
+    // Whatever arrived while there was no connection is fetched as soon as there is one again.
+    es.addEventListener('open', catchUp);
     es.addEventListener('typing', (e) => {
       const { matchId } = JSON.parse(e.data);
       setTyping((t) => ({ ...t, [matchId]: true }));
     });
     es.addEventListener('new_message', (e) => {
       const d = JSON.parse(e.data);
-      setTyping((t) => ({ ...t, [d.matchId]: false }));
+      // More parts of the same reply may be on their way.
+      setTyping((t) => ({ ...t, [d.matchId]: !!d.match.replying }));
       const open = viewRef.current.name === 'chat' && viewRef.current.id === d.matchId && !document.hidden;
       upsertMatch(open ? { ...d.match, unread: 0 } : d.match);
       chatRef.current?.onEvent(d);
     });
     es.addEventListener('read', (e) => chatRef.current?.onRead(JSON.parse(e.data).matchId));
     es.addEventListener('wallet', (e) => setWallet(JSON.parse(e.data)));
-    const poll = setInterval(() => {
-      if (!es.open) {
-        loadMatches();
-        chatRef.current?.reload();
-      }
-    }, 4000);
-    return () => { es.close(); clearInterval(poll); };
+    const poll = setInterval(() => { if (!es.open && !document.hidden && navigator.onLine !== false) catchUp(); }, 6000);
+    const shown = () => { if (!document.hidden) es.retry(); };
+    document.addEventListener('visibilitychange', shown);
+    return () => { es.close(); clearInterval(poll); document.removeEventListener('visibilitychange', shown); };
   }, [me?.onboarded, foreground]);
 
   if (offline) {
@@ -250,13 +284,18 @@ export default function App() {
     );
   }
   if (!boot || !me) return <div className="splash"><Icon.logo width="56" height="56" /></div>;
-  if (!me.onboarded) return <Onboarding interests={boot.interests} onDone={setMe} />;
+  if (!me.onboarded) return <Onboarding interests={boot.interests} characters={boot.characters} onDone={takeMe} />;
 
   const active = view.name === 'chat' ? matches.find((m) => m.id === view.id) : null;
   const reset = async () => {
-    await api('/reset', {});
-    window.location.hash = '#/discover';
-    window.location.reload();
+    try {
+      await api('/reset', {});
+      window.location.hash = '#/discover';
+      window.location.reload();
+    } catch (e) {
+      setConfirming(false);
+      notify(e.message);
+    }
   };
   const w = me.wallet;
 
@@ -275,11 +314,11 @@ export default function App() {
               key={m.id}
               className={`match ${active?.id === m.id ? 'on' : ''}`}
               aria-current={active?.id === m.id ? 'page' : undefined}
-              aria-label={`Chat with ${(m.character.callName || m.character.name.split(' ')[0])}${m.unread ? `, ${m.unread} unread` : ''}`}
+              aria-label={`Chat with ${callName(m.character)}${m.unread ? `, ${m.unread} unread` : ''}`}
               onClick={() => setView({ name: 'chat', id: m.id })}>
               <Avatar look={m.character.look} photo={m.character.photos[0]} size={44} />
               <span className="match-text">
-                <b>{(m.character.callName || m.character.name.split(' ')[0])}</b>
+                <b>{callName(m.character)}</b>
                 <small>
                   {typing[m.id] ? 'typing…' : m.ended ? 'Gone quiet' : m.last
                     ? `${m.last.sender === 'user' ? 'You: ' : ''}${m.last.kind === 'postcard' ? 'Sent a photo' : m.last.kind === 'image' ? m.last.text || 'Sent a picture' : m.last.kind === 'voice' ? `Voice message: ${m.last.text}` : m.last.text}`
@@ -300,7 +339,7 @@ export default function App() {
           <span className="stat gems"><Icon.gem /> {w.gems}</span>
         </button>
         <div className={`side-more ${menu ? 'open' : ''}`}>
-          <Wallet wallet={w} rules={boot.rules} onWallet={setWallet} notify={notify} />
+          {(!narrow || menu) && <Wallet wallet={w} rules={boot.rules} onWallet={setWallet} notify={notify} />}
           <footer className="side-foot">
             <span>Hi, {me.name}</span>
             <span className="foot-links">
@@ -368,7 +407,6 @@ export default function App() {
 function Settings({ me, onMe, notify, onClose }) {
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const page = (path) => (e) => { e.preventDefault(); openPage(`${SITE}${path}`); };
   const setAi = (aiOk) => api('/settings', { aiOk }).then((d) => onMe((m) => ({ ...m, aiOk: d.aiOk }))).catch((e) => notify(e.message));
   const erase = async () => {
     setBusy(true);
@@ -418,7 +456,7 @@ function Settings({ me, onMe, notify, onClose }) {
       <section className="setting">
         <h3>Privacy</h3>
         <p className="small">
-          <a href={`${SITE}/privacy.html`} onClick={page('/privacy.html')}>Privacy policy</a> · <a href={`${SITE}/terms.html`} onClick={page('/terms.html')}>Terms</a>
+          <Legal path="/privacy.html">Privacy policy</Legal> · <Legal path="/terms.html">Terms</Legal>
         </p>
         <button className="btn danger small" onClick={() => setDeleting(true)}>Delete my data</button>
       </section>

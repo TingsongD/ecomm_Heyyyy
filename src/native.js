@@ -35,16 +35,9 @@ export async function clearToken() {
   await Preferences.remove({ key: TOKEN_KEY });
 }
 
-/** Status bar, splash screen and safe areas. */
-export async function startNative() {
-  if (!isNative) return;
-  document.documentElement.classList.add('native', `native-${platform}`);
-  // Content runs under the status bar and home indicator; the CSS pads it with the safe-area insets.
-  const meta = document.querySelector('meta[name=viewport]');
-  if (meta && !meta.content.includes('viewport-fit')) meta.content += ', viewport-fit=cover';
-  const { StatusBar, Style } = await import('@capacitor/status-bar');
-  StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
-  if (platform === 'android') StatusBar.setBackgroundColor({ color: '#202020' }).catch(() => {});
+/** Marks the page as running inside an app, so the CSS can tell. The status bar's look is set in capacitor.config.ts. */
+export function startNative() {
+  if (isNative) document.documentElement.classList.add('native', `native-${platform}`);
 }
 export async function hideSplash() {
   if (!isNative) return;

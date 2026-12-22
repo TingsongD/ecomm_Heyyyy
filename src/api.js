@@ -1,22 +1,30 @@
 import { API_BASE, authHeaders, saveToken } from './native.js';
 
-export async function api(path, body, method) {
+// Long enough for a slow phone connection, short enough that nobody stares at a frozen screen.
+const TIMEOUT = 15000;
+export const UPLOAD_TIMEOUT = 60000;
+
+export async function api(path, body, method, { timeout = TIMEOUT } = {}) {
   let res;
+  let data;
   try {
     res = await fetch(`${API_BASE}/api${path}`, {
       method: method || (body !== undefined ? 'POST' : 'GET'),
-      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...authHeaders() },
       credentials: 'same-origin',
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout?.(timeout),
     });
-  } catch {
-    throw new Error('Could not reach Wavelength. Check your connection and try again.');
+    // The apps keep the id the server gives a new person, and send it back on every call.
+    const token = res.headers.get('X-WL-Token');
+    if (token) await saveToken(token);
+    data = await res.json().catch((e) => { if (e.name === 'TimeoutError') throw e; return {}; });
+  } catch (e) {
+    throw Object.assign(new Error(e.name === 'TimeoutError'
+      ? 'Wavelength is taking too long to answer. Try again in a moment.'
+      : 'Could not reach Wavelength. Check your connection and try again.'), { offline: true });
   }
-  // The apps keep the id the server gives a new person, and send it back on every call.
-  const token = res.headers.get('X-WL-Token');
-  if (token) await saveToken(token);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
   return data;
 }
 
