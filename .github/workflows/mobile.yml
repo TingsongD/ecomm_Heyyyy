@@ -165,6 +165,8 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
+          # The default asks for 7 GB, which GitHub's machine does not always have left after the build.
+          disk-size: 2G
           script: bash scripts/smoke-android.sh
       - name: Check that the app reached the server
         run: |
