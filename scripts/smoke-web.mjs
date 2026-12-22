@@ -113,8 +113,8 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     await theirs.first().waitFor();
     if (name === 'phone') {
       // The menu with energy, gems and settings.
-      const close = page.getByRole('button', { name: 'Close', exact: true });
-      if (await close.first().isVisible()) await close.first().click();
+      const close = page.locator('.profile-close');
+      if (await close.isVisible()) await close.click();
       await page.getByRole('button', { name: /Open menu$/ }).click();
       await page.waitForTimeout(400);
       await look('5-menu');
