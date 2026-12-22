@@ -159,14 +159,18 @@ jobs:
         run: |
           DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 30); do curl -sf http://localhost:3000/healthz >/dev/null && break; sleep 1; done
+      # The emulator wants over 7 GB free, and GitHub's machine has about that much left. These come with it and are not used here.
+      - name: Make room for the emulator
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/go
+          df -h / | tail -1
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           disable-animations: true
-          # The default asks for 7 GB, which GitHub's machine does not always have left after the build.
-          disk-size: 2G
+          emulator-boot-timeout: 300
           script: bash scripts/smoke-android.sh
       - name: Check that the app reached the server
         run: |
