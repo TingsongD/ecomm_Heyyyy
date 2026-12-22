@@ -165,15 +165,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: |
-            adb reverse tcp:3000 tcp:3000
-            adb install -r android/app/build/outputs/apk/release/app-release.apk
-            adb shell am start -W -n ${{ env.APP_ID }}/com.robanka.wavelength.MainActivity | tee android-start.txt
-            sleep 20
-            adb exec-out screencap -p > android-screenshot.png
-            adb logcat -d | grep -iE "Capacitor|chromium|AndroidRuntime" | tail -200 > android-log.txt || true
-            adb shell pidof ${{ env.APP_ID }}
-            echo "::notice::Android first start $(grep -o 'TotalTime:.*' android-start.txt) ms, release APK $(du -k android/app/build/outputs/apk/release/app-release.apk | cut -f1) KB, memory $(adb shell dumpsys meminfo ${{ env.APP_ID }} | grep -m1 -oE 'TOTAL PSS: +[0-9]+' | grep -oE '[0-9]+') KB"
+          script: bash scripts/smoke-android.sh
       - name: Check that the app reached the server
         run: |
           node --input-type=module -e "
@@ -186,7 +178,7 @@ jobs:
         with:
           name: android-smoke
           path: |
-            android-screenshot.png
+            android-*.png
             android-log.txt
             ${{ runner.temp }}/server.log
 

@@ -64,7 +64,8 @@ App icons and the iOS launch picture are made from `public/icon.svg`:
 - **android**: debug APK (downloadable from the run) and an unsigned release bundle, so a setting that only
   breaks the release build is caught before release day.
 - **android-smoke**: starts the server and runs the shrunk release app, signed with a throwaway key, on an
-  Android emulator. Saves a screenshot and notes the app's size, start time and memory on the run.
+  Android emulator. Checks the first screen, the Back button and what shows without a connection
+  (`scripts/smoke-android.sh`), saves screenshots and notes the app's size, start time and memory on the run.
 - **ios**: simulator build with Xcode 27, runs it on an iPhone simulator, saves a screenshot.
 
 The repository is private, so macOS minutes count ten times.

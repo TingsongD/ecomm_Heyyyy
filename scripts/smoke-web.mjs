@@ -27,6 +27,24 @@ for (const [name, screen] of Object.entries(SCREENS)) {
   page.on('console', (m) => { if (m.type() === 'error') wrong(m.text()); });
   page.on('response', (r) => { if (r.status() >= 400) wrong(`${r.status()} ${r.url()}`); });
   const shot = (what) => page.screenshot({ path: path.join(out, `${name}-${what}.png`) });
+  /** Takes a picture of a screen and checks what a picture is usually looked at for. */
+  const look = async (what) => {
+    await shot(what);
+    const seen = await page.evaluate((phone) => {
+      const shown = [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && !e.closest('svg, .behind, .leaving'));
+      const say = (e) => `${e.tagName.toLowerCase()}${typeof e.className === 'string' && e.className ? `.${e.className.trim().split(/\s+/).join('.')}` : ''} "${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30)}"`;
+      const inView = (b) => b.width && b.height && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth;
+      const over = shown.filter((e) => { const b = e.getBoundingClientRect(); return inView(b) && b.right > innerWidth + 1 && !e.closest('.match-list, .side'); });
+      const images = shown.filter((e) => e.tagName === 'IMG' && e.complete && !e.naturalWidth);
+      const cut = shown.filter((e) => /^(BUTTON|H1|H2|H3)$/.test(e.tagName) && e.scrollWidth > e.clientWidth + 2 && getComputedStyle(e).overflow !== 'visible' && getComputedStyle(e).textOverflow !== 'ellipsis');
+      const small = !phone ? [] : shown.filter((e) => /^(BUTTON|INPUT|TEXTAREA|SUMMARY)$/.test(e.tagName) && e.type !== 'checkbox' && !e.disabled).filter((e) => { const b = e.getBoundingClientRect(); return inView(b) && (b.height < 36 || b.width < 36); });
+      return { over: over.map(say), images: images.map(say), cut: cut.map(say), small: small.map(say) };
+    }, name === 'phone');
+    for (const [kind, words] of [['over', 'hangs over the edge'], ['images', 'is a picture that did not load'], ['cut', 'is cut off']]) {
+      for (const e of seen[kind].slice(0, 3)) problems.push(`${name} ${what}: ${e} ${words}`);
+    }
+    if (seen.small.length) notes.push(`${name} ${what}: smaller than a fingertip: ${[...new Set(seen.small)].slice(0, 6).join(', ')}`);
+  };
   try {
     await page.goto(base);
     await page.getByLabel("what's your name").waitFor();
@@ -36,7 +54,7 @@ for (const [name, screen] of Object.entries(SCREENS)) {
       return [Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime || 0), all.reduce((n, r) => n + r.transferSize, 0)];
     });
     notes.push(`${name}: first paint ${paint} ms, ${Math.round(bytes / 1024)} KB downloaded`);
-    await shot('1-welcome');
+    await look('1-welcome');
     await page.getByLabel("what's your name").fill('Ada');
     await page.getByRole('button', { name: 'music', exact: true }).click();
     await page.getByRole('button', { name: "Let's go" }).click();
@@ -44,7 +62,7 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     const like = page.getByRole('button', { name: /^Like / });
     await like.waitFor();
     await page.waitForTimeout(600);
-    await shot('2-discover');
+    await look('2-discover');
     // Pass on one by dragging the card, then like the next.
     const card = page.locator('article.card');
     const first = await card.locator('h2').textContent();
@@ -62,7 +80,7 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     await page.getByRole('textbox').fill('hello there, how is your evening?');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.msg.character .bubble:not(.dots)').length > 1);
-    await shot('3-chat');
+    await look('3-chat');
 
     // Nothing hangs over the edge of the screen, and the message box is on it.
     const layout = await page.evaluate(() => {
@@ -90,9 +108,20 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     const profile = page.getByRole('button', { name: 'Profile', exact: true });
     if (await profile.isVisible()) await profile.click();
     await page.waitForTimeout(500);
-    await shot('4-profile');
+    await look('4-profile');
     await page.reload();
     await theirs.first().waitFor();
+    if (name === 'phone') {
+      // The menu with energy, gems and settings.
+      const close = page.getByRole('button', { name: 'Close', exact: true });
+      if (await close.first().isVisible()) await close.first().click();
+      await page.getByRole('button', { name: /Open menu$/ }).click();
+      await page.waitForTimeout(400);
+      await look('5-menu');
+    }
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('heading', { name: 'AI replies' }).waitFor();
+    await look('6-settings');
   } catch (e) {
     problems.push(`${name}: ${e.message.split('\n').slice(0, 4).join(' ')}`);
     await shot('stopped-here').catch(() => {});
