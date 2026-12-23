@@ -19,15 +19,16 @@ const files = fs
   .map((f) => JSON.parse(fs.readFileSync(new URL(f, dir), 'utf8')));
 
 const vmDir = new URL('./video-messages/', import.meta.url);
-/** Stage video messages ({ stage, appLevel, script, scene, estSeconds }) by character id; see VIDEO_MESSAGES.md. */
-const videoMessages = fs.existsSync(vmDir)
+let videoMessages = null;
+const loadVideoMessages = () => (fs.existsSync(vmDir)
   ? Object.fromEntries(fs.readdirSync(vmDir).filter((f) => f.endsWith('.json') && f !== 'index.json').sort()
     .map((f) => { const d = JSON.parse(fs.readFileSync(new URL(f, vmDir), 'utf8')); return [d.characterId, d.messages]; }))
-  : {};
+  : {});
 
 export const CLASSICS = {
+  /** Stage video messages ({ stage, appLevel, script, scene, estSeconds }) by character id; see VIDEO_MESSAGES.md. Read from disk on first use. */
+  get VIDEO_MESSAGES() { return videoMessages ||= loadVideoMessages(); },
   // `app` holds exactly the CHARACTERS fields; callName is what the app calls them ("Lady Macbeth", not "Lady").
-  VIDEO_MESSAGES: videoMessages,
   CHARACTERS: files.map((c) => ({ id: c.id, ...c.app, callName: c.sheet.callName })),
   MORE: Object.fromEntries(files.map((c) => [c.id, c.more])),
   EXTRA: Object.fromEntries(files.map((c) => [c.id, c.extra])),

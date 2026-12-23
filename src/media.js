@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
-import { isNative, authHeaders } from './native.js';
+import { isNative, API_BASE, authHeaders } from './native.js';
 import { mediaPath } from './api.js';
+
+/** A portrait's address. The apps load portraits from the server, so new ones appear without an app update or a bigger app. */
+export const photoUrl = (path, small = false) => `${API_BASE}${small ? path.replace('.webp', '-s.webp') : path}`;
 
 /**
  * The src for a stored picture or voice message. The website loads it straight from the server with its cookie.
@@ -27,5 +30,5 @@ export const onView = (f) => { listeners.add(f); return () => listeners.delete(f
 export function viewPicture(e, src, alt) {
   if (!isNative) return; // the website opens a new tab as before
   e.preventDefault();
-  listeners.forEach((f) => f({ src, alt }));
+  if (src) listeners.forEach((f) => f({ src, alt }));
 }

@@ -5,8 +5,14 @@ import path from 'node:path';
 export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
+  // NORMAL is safe with WAL (a power cut can lose the last moment, never corrupt the file) and saves a disk sync per write.
+  // secure_delete overwrites deleted rows, so "Delete my data" does not leave pictures behind in the file.
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA secure_delete = ON;
+    PRAGMA cache_size = -16000;
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT,
@@ -65,7 +71,18 @@ export function openDb(file) {
       offer_id INTEGER NOT NULL, user_id TEXT NOT NULL, match_id INTEGER, at INTEGER NOT NULL,
       PRIMARY KEY (offer_id, user_id)
     );
+    -- Replies on their way to someone. A restart picks them up again, so nobody is left on "Sent".
+    CREATE TABLE IF NOT EXISTS pending_replies (
+      match_id INTEGER PRIMARY KEY, messages TEXT NOT NULL, delta INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS messages_match ON messages (match_id, id);
+    CREATE INDEX IF NOT EXISTS messages_unseen ON messages (match_id) WHERE seen = 0;
+    CREATE INDEX IF NOT EXISTS messages_at ON messages (created_at);
+    CREATE INDEX IF NOT EXISTS media_user ON media (user_id);
+    CREATE INDEX IF NOT EXISTS picture_log_user ON picture_log (user_id);
+    CREATE INDEX IF NOT EXISTS picture_log_at ON picture_log (at);
+    CREATE INDEX IF NOT EXISTS ai_log_user ON ai_log (user_id);
+    CREATE INDEX IF NOT EXISTS users_unnamed ON users (created_at) WHERE name IS NULL;
   `);
   if (!db.prepare('PRAGMA table_info(offer_grants)').all().some((c) => c.name === 'character_id')) {
     db.exec(`ALTER TABLE offer_grants ADD COLUMN character_id TEXT;
@@ -77,4 +94,45 @@ export function openDb(file) {
   }
   db.exec('CREATE INDEX IF NOT EXISTS offer_grants_monthly ON offer_grants (user_id, character_id, at)');
   return db;
+}
+
+const statements = new WeakMap(); // db -> Map of SQL -> prepared statement
+
+/** `q(sql)` for a database: each statement is prepared once and reused, instead of on every call. */
+export function prepared(db) {
+  if (!statements.has(db)) statements.set(db, new Map());
+  const cache = statements.get(db);
+  return (sql) => {
+    let s = cache.get(sql);
+    if (!s) cache.set(sql, s = db.prepare(sql));
+    return s;
+  };
+}
+
+const open = new WeakSet();
+
+/** Runs `fn` as one change: all of it is saved or none of it, with one disk write. Nested calls join the outer one. */
+export function transact(db, fn) {
+  if (open.has(db)) return fn();
+  open.add(db);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally {
+    open.delete(db);
+  }
+}
+
+/**
+ * Removes people who opened the site but never gave a name or liked anyone (visitors, crawlers, health checks)
+ * once they are 30 days old. Returns how many went.
+ */
+export function pruneVisitors(db, now = Date.now()) {
+  return Number(prepared(db)(`DELETE FROM users WHERE name IS NULL AND created_at < ?
+    AND NOT EXISTS (SELECT 1 FROM matches WHERE matches.user_id = users.id)`).run(now - 30 * 86400000).changes);
 }

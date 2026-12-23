@@ -1,10 +1,11 @@
-// Generates each character's profile pictures into public/people/<id>-<n>.jpg.
+// Generates each character's profile pictures into portraits/<id>-<n>.jpg, then the small WebP files the app shows.
 // Picture 1 is made from the written appearance; 2 and 3 are made from picture 1, so they show the same person.
-// Usage: OPENAI_API_KEY=... node scripts/make-portraits.mjs [id ...]
+// Usage: npm i --no-save sharp && OPENAI_API_KEY=... node scripts/make-portraits.mjs [id ...]
 import fs from 'node:fs';
 import { CHARACTERS, firstName } from '../server/characters.js';
 import { CLASSICS } from '../server/classics/index.js';
-import { APPEARANCE } from '../server/ai.js';
+import { APPEARANCE, MODELS } from '../server/ai.js';
+import { optimizePortraits } from './optimize-portraits.mjs';
 
 const SCENES = {
   juno: ['in a small radio booth at night, leaning on the desk by a microphone', 'walking an empty city street at night holding a takeaway coffee, laughing'],
@@ -17,7 +18,7 @@ const SCENES = {
 Object.assign(SCENES, CLASSICS.PORTRAIT_SCENES);
 const STYLE = 'Warm, painterly illustration with natural light, square framing, face clearly visible. No text, captions, watermarks or borders.';
 const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
-const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2';
+const model = process.env.OPENAI_IMAGE_MODEL || MODELS.image;
 const auth = { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` };
 const common = { model, size: '1024x1024', quality: 'medium', output_format: 'jpeg', output_compression: '80' };
 
@@ -29,7 +30,7 @@ async function read(res) {
 const only = process.argv.slice(2);
 await Promise.all(CHARACTERS.filter((c) => !only.length || only.includes(c.id)).map(async (c) => {
   const first = firstName(c);
-  const out = (n) => new URL(`../public/people/${c.id}-${n}.jpg`, import.meta.url);
+  const out = (n) => new URL(`../portraits/${c.id}-${n}.jpg`, import.meta.url);
   const main = await read(await fetch(`${base}/images/generations`, {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
@@ -45,3 +46,4 @@ await Promise.all(CHARACTERS.filter((c) => !only.length || only.includes(c.id)).
   }));
   console.log('done', c.id);
 }));
+await optimizePortraits(only);

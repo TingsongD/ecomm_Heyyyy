@@ -11,9 +11,21 @@ npm test
 npm run build && npm start   # production, serves dist/ on PORT (default 3000)
 ```
 
-Data is stored in SQLite at `DATA_DIR/wavelength.db` (default `./data`). Requires Node 22.5+ (`node:sqlite`).
+Data is stored in SQLite at `DATA_DIR/wavelength.db` (default `./data`). Requires Node 22.13 or newer (`node:sqlite`). `GET /healthz` answers `{"ok":true}` for a host's health check.
 
-Replies are scripted per character by default. Set `OPENAI_API_KEY` to have an OpenAI-compatible model write them instead: it also reads pictures the user sends, hears voice messages and answers them out loud (`OPENAI_STT_MODEL`, default `gpt-4o-mini-transcribe`; `OPENAI_TTS_MODEL`, default `gpt-4o-mini-tts`), and lets characters send generated pictures of their own, made from their first profile photo (`public/people`, regenerate with `node scripts/make-portraits.mjs`) so they show the same person. Optional: `OPENAI_BASE_URL`, `OPENAI_MODEL` (default `gpt-4o-mini`, must accept images) and `OPENAI_IMAGE_MODEL` (default `gpt-image-2`). Without a key, pictures can still be sent, and the character asks about them instead of describing them.
+Replies are scripted per character by default. Set `OPENAI_API_KEY` to have a model write them instead. It also reads pictures the user sends, hears voice messages and answers them out loud, and lets characters that have a portrait send pictures of their own. Without a key, pictures can still be sent, and the character asks about them instead of describing them.
+
+| Variable | Default | Used for |
+| --- | --- | --- |
+| `OPENAI_MODEL` | `gpt-6-luna` | Replies. Must accept pictures. `OPENAI_REASONING` (default `none`) sets how long it may think first. |
+| `OPENAI_TTS_MODEL` | `gpt-realtime-2.1-mini` | Speaking. A name with `realtime` in it uses the live API, anything else `/audio/speech`. |
+| `OPENAI_STT_MODEL` | `gpt-transcribe` | Hearing voice messages. |
+| `OPENAI_IMAGE_MODEL` | `gpt-image-2.6-flare` | Pictures characters send, made from their first portrait. |
+| `OPENAI_BASE_URL` | OpenAI | Any OpenAI-compatible API. Only options every provider knows are sent to it. |
+
+The defaults replaced `gpt-4o-mini-tts`, `gpt-4o-mini`, `gpt-image-2` and `gpt-4o-mini-transcribe`, which [OpenAI shuts down](https://developers.openai.com/api/docs/deprecations) on January 6, January 14, February 10 and February 26, 2027. If a server names one of those in its settings, change it there too.
+
+Replies on their way are kept in the database, so a restart or a deploy loses none. `docker build` makes an image that keeps its data in `/data`.
 
 ## Phone apps
 
@@ -21,7 +33,7 @@ Android and iOS apps are built from the same code with Capacitor. See [docs/MOBI
 
 ## Admin dashboard and offers
 
-Set `ADMIN_PASSWORD` to switch on the dashboard at `/admin` (it stays off without one). It shows usage, and manages users (gems, energy, delete), characters (role, tagline, bio, hide from Discover), the energy, gem and picture limits, the AI on/off switch, and the offers database.
+Set `ADMIN_PASSWORD` to switch on the dashboard at `/admin` (it stays off without one). It shows usage, and manages users (gems, energy, delete), characters (role, tagline, bio, hide from Discover), replies people reported, the energy, gem and picture limits, the AI on/off switch, and the offers database.
 
 Behind a proxy (Render, Fly, Cloudflare), set `TRUST_PROXY` (for example `1`) so visitor addresses and HTTPS are read correctly; the admin sign-in limit and the new-player limit go by that address.
 
@@ -36,12 +48,12 @@ Gifting has two settings in the dashboard: the lowest relationship level at whic
 200 adults from public-domain classics (100 men, 100 women) join the original six. Each one is a single JSON file in `server/classics/characters/<id>.json` holding the full character sheet (background, personality, voice, boundaries) and the game content (opener, replies, prompts, date scenes, level lines). `server/classics/index.js` loads them all and merges them into `CHARACTERS`, `MORE`, `EXTRA`, `LEVELED`, `APPEARANCE` and the voice settings, so the engine treats them like the originals. `server/classics/SCHEMA.md` describes the format.
 
 - Check the files: `node scripts/validate-classics.mjs`
-- Make portraits: `node scripts/make-portraits.mjs <id> [<id> ...]` writes `public/people/<id>-1.jpg` to `-3.jpg` from each sheet's appearance and scenes. Until a character has photos, the app draws their avatar instead.
+- Make portraits: `node scripts/make-portraits.mjs <id> [<id> ...]` writes `portraits/<id>-1.jpg` to `-3.jpg` from each sheet's appearance and scenes, and the small WebP files people download to `public/people`. For portraits made elsewhere, save them in `portraits/` under those names and run `npm i --no-save sharp && node scripts/optimize-portraits.mjs`. Until a character has photos, the app draws their avatar, and they do not offer to send pictures.
 - Names on screen use each sheet's `callName` (for example "Lady Macbeth" or "Mr. Darcy") rather than the first word of the full name.
 
 ### Stage video messages
 
-Each classic character has four short video message scripts in `server/classics/video-messages/<id>.json`, one per relationship stage: `friend`, `good_friend`, `dating` and `deep_in_love`. They unlock at the app levels Acquainted, Friends, Close and Inseparable. Each line is written to fit its stage but not any particular moment, so it can be sent whenever the match is at that stage. Each entry has the spoken `script`, a one-line `scene` for making the video from the character's portrait, and `estSeconds` (8 to 11). `CLASSICS.VIDEO_MESSAGES` loads them by character id. `server/classics/VIDEO_MESSAGES.md` is the writing brief.
+Each classic character has four short video message scripts in `server/classics/video-messages/<id>.json`, one per relationship stage: `friend`, `good_friend`, `dating` and `deep_in_love`. They unlock at the app levels Acquainted, Friends, Close and Inseparable. Each line is written to fit its stage but not any particular moment, so it can be sent whenever the match is at that stage. The app does not send them yet: they are ready for when the videos are. Each entry has the spoken `script`, a one-line `scene` for making the video from the character's portrait, and `estSeconds` (8 to 11). `CLASSICS.VIDEO_MESSAGES` loads them by character id. `server/classics/VIDEO_MESSAGES.md` is the writing brief.
 
 - Check the library: `node scripts/validate-video-messages.mjs` (also runs in `npm test`)
 - Rebuild its index: `node scripts/build-video-messages-index.mjs`

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Avatar } from './Art.jsx';
+import './admin.css';
 
 async function call(path, method = 'GET', body) {
   const res = await fetch(`/admin-api${path}`, {
@@ -9,7 +11,8 @@ async function call(path, method = 'GET', body) {
   return data;
 }
 
-const TABS = ['Overview', 'Offers', 'Users', 'Characters', 'Settings'];
+const TABS = ['Overview', 'Reports', 'Offers', 'Users', 'Characters', 'Settings'];
+const REASONS = { sexual: 'Sexual or explicit', hateful: 'Hateful or harassing', violent: 'Violent or threatening', self_harm: 'Encourages self-harm', minor: 'Involves a minor', scam: 'Spam or a scam', other: 'Something else' };
 const TRIGGERS = { any: 'Any of these moments', level_up: 'When they reach a new level', date: 'After a date', ask: 'When they ask for one', chat: 'Unprompted, after a warm message' };
 const KINDS = { coupon: 'Coupon code', gift_card: 'Gift card' };
 const RULE_LABELS = {
@@ -35,7 +38,7 @@ export default function Admin() {
 
   if (!session) return null;
   if (!session.signedIn) return <Login enabled={session.enabled} onDone={refresh} />;
-  const Tab = { Overview, Offers, Users, Characters, Settings }[tab];
+  const Tab = { Overview, Reports, Offers, Users, Characters, Settings }[tab];
   return (
     <div className="admin">
       <header className="admin-top">
@@ -92,7 +95,7 @@ function Overview({ onSignedOut }) {
   const stats = [
     [d.users, 'People signed up'], [d.newUsers, 'New in the last day'], [d.matches, 'Matches'], [d.messages, 'Messages'],
     [d.messagesToday, 'Messages in the last day'], [d.voiceMessages, 'Voice messages'], [d.picturesToday, 'Generated pictures, last day'],
-    [d.offersSent, 'Gift cards and codes sent'], [d.offersCopied, 'Codes copied'], [d.aiRepliesToday, 'Model calls, last day'],
+    [d.offersSent, 'Gift cards and codes sent'], [d.offersCopied, 'Codes copied'], [d.aiRepliesToday, 'Model calls, last day'], [d.openReports, 'Reports to look at'],
   ];
   return (
     <>
@@ -109,6 +112,36 @@ function Overview({ onSignedOut }) {
         </table>
       </section>
     </>
+  );
+}
+
+/** What people reported from the chat screen. Both app stores expect someone to read and act on these. */
+function Reports({ onSignedOut }) {
+  const [d, load, error, setError] = useLoad('/reports', onSignedOut);
+  const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
+  if (!d) return <p className="error">{error}</p>;
+  return (
+    <section className="panel">
+      <h2>Reported replies</h2>
+      {error && <p className="error" role="alert">{error}</p>}
+      {d.reports.length === 0 ? <p>Nobody has reported a reply.</p> : (
+        <table>
+          <thead><tr><th>When</th><th>Character</th><th>Reason</th><th>What was said</th><th /></tr></thead>
+          <tbody>
+            {d.reports.map((r) => (
+              <tr key={r.id}>
+                <td>{new Date(r.created_at).toLocaleString()}</td>
+                <td>{r.character}</td>
+                <td>{REASONS[r.reason] || r.reason}</td>
+                <td><div className="report-text">{r.text || 'A picture or voice message'}{r.note && <p className="muted">Their note: {r.note}</p>}</div></td>
+                <td className="acts">{r.resolved ? <span className="pill on">Done</span>
+                  : <button className="btn small" onClick={() => call(`/reports/${r.id}/resolve`, 'POST').then(load, fail)}>Mark done</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 
@@ -238,12 +271,17 @@ function Users({ onSignedOut }) {
 
 function Characters({ onSignedOut }) {
   const [d, load, error] = useLoad('/characters', onSignedOut);
+  const [find, setFind] = useState('');
   if (!d) return <p className="error">{error}</p>;
+  const wanted = find.trim().toLowerCase();
+  const shown = d.characters.filter((c) => !wanted || c.name.toLowerCase().includes(wanted) || c.id.includes(wanted));
   return (
     <section className="panel">
       <h2>Characters</h2>
       <p className="muted">The role, tagline and bio show on profiles and shape how the model writes each character.</p>
-      {d.characters.map((c) => <CharacterRow key={c.id} c={c} onSaved={load} onSignedOut={onSignedOut} />)}
+      <label className="stack">Find a character<input type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Name or id" /></label>
+      {shown.slice(0, 40).map((c) => <CharacterRow key={c.id} c={c} onSaved={load} onSignedOut={onSignedOut} />)}
+      {shown.length > 40 && <p className="muted">Showing 40 of {shown.length}. Search to find the rest.</p>}
     </section>
   );
 }
@@ -256,7 +294,7 @@ function CharacterRow({ c, onSaved, onSignedOut }) {
     (err) => (err.status === 401 ? onSignedOut() : setNote(err.message)));
   return (
     <div className="char-row">
-      <img src={c.photo} alt="" />
+      {c.photo ? <img src={c.photo} alt="" loading="lazy" /> : <Avatar look={c.look} size={72} />}
       <div>
         <h3>{c.name}, {c.age}</h3>
         <div className="form-grid">

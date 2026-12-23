@@ -37,6 +37,29 @@ const SHARED = {
   askBack: ['What about you?', 'Your turn.', 'And you?'],
 };
 
+// Someone talking about hurting themselves gets a plain, human answer that leaves the story, whoever they are chatting with.
+const CRISIS = /\b(kill(ing)? myself|suicid(e|al)|end(ing)? my (own )?life|end it all|(want|going|ready) to die|wanna die|(hurt(ing)?|harm(ing)?|cut(ting)?) myself on purpose|(want|going|need) to (hurt|harm|cut) myself|self[- ]?harm(ing)?|(don['’]?t|do not) want to (live|be alive|exist)( any ?more)?|better off dead)\b(?! (of|from) (laugh|embarrass|shame|bored))/i;
+export const isCrisis = (text) => CRISIS.test(text || '');
+const CRISIS_LINES = [
+  'I’m stepping out of the story for a moment, because this matters more. I’m glad you told me. If you might hurt yourself, please call or text 988 now if you’re in the US or Canada, or your local emergency number anywhere else. Is there someone who can be with you right now?',
+  'I’m still here, and I’m taking this seriously. I’m a character in a game, so please reach a real person too: call or text 988 in the US or Canada, or your local emergency number. You don’t have to know what to say. Who could you call first?',
+];
+/** The next thing to say to someone in crisis. No points, prompts or photos come with it. */
+export function planCrisis(state) {
+  const text = CRISIS_LINES[Math.min(state.crisis || 0, CRISIS_LINES.length - 1)];
+  state.crisis = (state.crisis || 0) + 1;
+  state.care = 3;
+  state.pending = null;
+  return { messages: [{ kind: 'text', text }], delta: 0 };
+}
+
+// For the few messages after that, scripted characters stay with the person instead of going back to small talk.
+const CARE_LINES = [
+  'I’m here, and I’m in no hurry. Have you been able to reach someone?',
+  'Thank you for staying and talking. One small thing at a time: could you sit somewhere you feel safe, with someone near you or on the phone?',
+  'You don’t have to be cheerful for me. If it gets heavier, 988 in the US and Canada, or your local emergency number, answers at any hour.',
+];
+
 const PATTERNS = [
   // Harsh words only count when they are aimed at the character.
   ['rude', /\b(shut up|go away|(i )?hate you|you(['’]re| are| look| sound)? (such )?(an? )?(so |really |very |pretty |kind of )?(boring|stupid|ugly|dumb|annoying|an idiot|a loser|idiot|loser)|you (idiot|loser))\b/i],
@@ -86,6 +109,10 @@ export function planReply(characterId, state, { text, choiceId, name, level = 0 
   state.promptIdx ||= 0;
   const out = [];
   let delta = 1;
+  if (state.care > 0) {
+    state.care -= 1;
+    return { messages: [{ kind: 'text', text: CARE_LINES[2 - state.care] }], delta };
+  }
 
   const pending = state.pending;
   state.pending = null;

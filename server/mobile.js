@@ -3,6 +3,9 @@
 // - a sign-in token sent as a header (the apps cannot rely on a cookie from another origin);
 // - deleting all of a person's data, reporting a reply, the AI-sharing choice, and push notification tokens.
 import crypto from 'node:crypto';
+import { prepared, transact } from './db.js';
+import { firstName } from './characters.js';
+import { str } from './http.js';
 
 // capacitor://localhost is the iPhone app, https://localhost the Android app. APP_ORIGINS adds more, comma separated.
 const APP_ORIGINS = ['capacitor://localhost', 'https://localhost', 'http://localhost', 'ionic://localhost'];
@@ -27,7 +30,7 @@ export function mobileCors(app, extra = process.env.APP_ORIGINS) {
         'Access-Control-Allow-Headers': 'Authorization, Content-Type',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Expose-Headers': TOKEN_HEADER,
-        'Access-Control-Max-Age': '600',
+        'Access-Control-Max-Age': '7200',
         Vary: 'Origin',
       });
       if (req.method === 'OPTIONS') return res.status(204).end();
@@ -55,9 +58,10 @@ export function migrateMobile(db) {
 }
 
 /** Deletes everything stored for one person. */
-export function deleteUser(db, userId) {
-  const q = (sql) => db.prepare(sql);
+export const deleteUser = (db, userId) => transact(db, () => {
+  const q = prepared(db);
   const anon = `deleted-${crypto.randomBytes(8).toString('hex')}`;
+  q('DELETE FROM pending_replies WHERE match_id IN (SELECT id FROM matches WHERE user_id = ?)').run(userId);
   q('DELETE FROM messages WHERE match_id IN (SELECT id FROM matches WHERE user_id = ?)').run(userId);
   // Every table with a user_id column, including ones added later.
   const tables = q("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name)
@@ -68,10 +72,10 @@ export function deleteUser(db, userId) {
     else q(`DELETE FROM ${t} WHERE user_id = ?`).run(userId);
   }
   q('DELETE FROM users WHERE id = ?').run(userId);
-}
+});
 
 export function setupMobile(app, db, { push, hasStream, byId }) {
-  const q = (sql) => db.prepare(sql);
+  const q = prepared(db);
   const recent = new Map(); // userId -> report times, to stop floods
 
   app.post('/api/settings', (req, res) => {
@@ -82,32 +86,36 @@ export function setupMobile(app, db, { push, hasStream, byId }) {
   app.delete('/api/me', (req, res) => {
     deleteUser(db, req.user.id);
     res.setHeader('Set-Cookie', 'wl_uid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
+    // Pictures and voice messages are kept by the browser for speed; this clears those copies too.
+    res.setHeader('Clear-Site-Data', '"cache"');
     res.json({ ok: true });
   });
 
   app.post('/api/reports', (req, res) => {
-    const reason = String(req.body.reason || '');
+    const reason = str(req.body.reason);
     if (!REPORT_REASONS.includes(reason)) return res.status(400).json({ error: 'Pick a reason.' });
-    const times = (recent.get(req.user.id) || []).filter((t) => t > Date.now() - 3600000);
+    const hourAgo = Date.now() - 3600000;
+    for (const [k, v] of recent) if (!v.some((t) => t > hourAgo)) recent.delete(k);
+    const times = (recent.get(req.user.id) || []).filter((t) => t > hourAgo);
     if (times.length >= 20) return res.status(429).json({ error: 'Too many reports this hour. Try again later.' });
     const row = q(`SELECT g.id, g.text, m.character_id FROM messages g JOIN matches m ON m.id = g.match_id
       WHERE g.id = ? AND m.user_id = ? AND g.sender = 'character'`).get(Number(req.body.messageId), req.user.id);
     if (!row) return res.status(404).json({ error: 'No such message.' });
     q('INSERT INTO reports (user_id, message_id, character_id, reason, note, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-      req.user.id, row.id, row.character_id, reason, String(req.body.note || '').slice(0, 500), row.text, Date.now());
+      req.user.id, row.id, row.character_id, reason, str(req.body.note, 500), row.text, Date.now());
     recent.set(req.user.id, [...times, Date.now()]);
     res.json({ ok: true });
   });
 
   app.post('/api/push', (req, res) => {
-    const token = String(req.body.token || '');
+    const token = str(req.body.token);
     const platform = req.body.platform;
     if (!/^[\w:.-]{16,4096}$/.test(token) || !['ios', 'android'].includes(platform)) return res.status(400).json({ error: 'That device token is not valid.' });
     q('INSERT OR REPLACE INTO push_tokens (token, user_id, platform, created_at) VALUES (?, ?, ?, ?)').run(token, req.user.id, platform, Date.now());
     res.json({ ok: true, enabled: !!push?.[platform] });
   });
   app.delete('/api/push', (req, res) => {
-    q('DELETE FROM push_tokens WHERE user_id = ? AND token = ?').run(req.user.id, String(req.body?.token || ''));
+    q('DELETE FROM push_tokens WHERE user_id = ? AND token = ?').run(req.user.id, str(req.body?.token));
     res.json({ ok: true });
   });
 
@@ -128,9 +136,12 @@ export function setupMobile(app, db, { push, hasStream, byId }) {
     const msg = data.messages.find((m) => m.sender === 'character');
     if (!msg) return;
     const key = `${userId}:${data.matchId}`;
-    if (Date.now() - (lastSent.get(key) || 0) < 60000) return;
-    lastSent.set(key, Date.now());
-    const name = (data.match?.character?.name || 'Someone').split(' ')[0];
+    const now = Date.now();
+    for (const [k, at] of lastSent) { if (now - at < 60000) break; lastSent.delete(k); } // oldest first
+    if (lastSent.has(key)) return;
+    lastSent.set(key, now);
+    const c = byId[data.match?.character?.id];
+    const name = c ? firstName(c) : 'Someone';
     const body = msg.kind === 'image' ? 'Sent you a picture' : msg.kind === 'voice' ? 'Sent you a voice message'
       : msg.kind === 'postcard' ? 'Sent you a photo' : msg.kind === 'offer' ? 'Sent you a gift' : String(msg.text || '').slice(0, 140);
     const unread = q(`SELECT COUNT(*) AS n FROM messages g JOIN matches m ON m.id = g.match_id
@@ -141,7 +152,7 @@ export function setupMobile(app, db, { push, hasStream, byId }) {
       sender.send(t.token, { title: name, body, badge: unread, data: { matchId: data.matchId } }).then((r) => {
         if (r.gone) q('DELETE FROM push_tokens WHERE token = ?').run(t.token);
         else if (!r.ok) console.warn(`Push to ${t.platform} failed: ${r.status || ''} ${r.reason || ''}`);
-      });
+      }).catch((e) => console.warn(`Push to ${t.platform} failed: ${e.message}`));
     }
   }
   return { notify };

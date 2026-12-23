@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
-import { CHARACTERS, LEVELS } from './characters.js';
+import { CHARACTERS, LEVELS, publicCharacter } from './characters.js';
+import { prepared, transact } from './db.js';
+import { str } from './http.js';
+import { deleteUser } from './mobile.js';
 
 // Rules the admin may change, with the smallest value each accepts.
 const EDITABLE = {
@@ -13,13 +16,13 @@ const OFFER_KINDS = ['coupon', 'gift_card'];
 // "deal" alone is too common ("I can't deal with this"), so only asking for a deal counts.
 const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|(?:a|any|good|got) deals?)\b/i;
 // Pasted codes for an offer's pool: one per line or comma-separated.
-const parseCodes = (v) => [...new Set(String(v ?? '').split(/[\n,]+/).map((x) => x.trim().slice(0, 60)).filter(Boolean))].slice(0, 5000);
+const parseCodes = (v) => [...new Set((typeof v === 'string' ? v : '').split(/[\n,]+/).map((x) => x.trim().slice(0, 60)).filter(Boolean))].slice(0, 5000);
 export const asksOffer = (text) => ASKS_OFFER.test(text || '');
 
 const DEFAULT_CHARACTERS = Object.fromEntries(CHARACTERS.map((c) => [c.id, Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]]))]));
 
 export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWORD, getAi, setAi, hasAi }) {
-  const q = (sql) => db.prepare(sql);
+  const q = prepared(db);
   const defaults = { ...RULES };
   const setting = (key, fallback) => {
     const row = q('SELECT value FROM settings WHERE key = ?').get(key);
@@ -48,7 +51,10 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     poolLeft: q('SELECT COUNT(*) AS n FROM offer_codes WHERE offer_id = ? AND user_id IS NULL').get(o.id).n,
   });
   const hasPool = (offerId) => !!q('SELECT 1 FROM offer_codes WHERE offer_id = ? LIMIT 1').get(offerId);
-  const addCodes = (offerId, codes) => { for (const c of codes) q('INSERT OR IGNORE INTO offer_codes (offer_id, code) VALUES (?, ?)').run(offerId, c); };
+  // One save for the whole list: 5,000 codes one by one would be 5,000 disk writes.
+  const addCodes = (offerId, codes) => transact(db, () => {
+    for (const c of codes) q('INSERT OR IGNORE INTO offer_codes (offer_id, code) VALUES (?, ?)').run(offerId, c);
+  });
 
   // Each character sends one person at most giftsPerMonth gifts in a calendar month (UTC), and none below giftMinLevel.
   const monthStart = () => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
@@ -83,22 +89,17 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     if (o.max_grants && q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(offerId).n >= o.max_grants) return null;
     if (q('SELECT 1 FROM offer_grants WHERE offer_id = ? AND user_id = ?').get(offerId, userId)) return null;
     const at = Date.now();
-    db.exec('BEGIN');
-    try {
+    return transact(db, () => {
       let code = o.code;
       if (hasPool(offerId)) {
         const free = q('SELECT code FROM offer_codes WHERE offer_id = ? AND user_id IS NULL ORDER BY rowid LIMIT 1').get(offerId);
-        if (!free) { db.exec('ROLLBACK'); return null; }
+        if (!free) return null;
         q('UPDATE offer_codes SET user_id = ?, at = ? WHERE offer_id = ? AND code = ?').run(userId, at, offerId, free.code);
         code = free.code;
       }
       q('INSERT INTO offer_grants (offer_id, user_id, match_id, character_id, at, code) VALUES (?, ?, ?, ?, ?, ?)').run(offerId, userId, matchId, characterId, at, code);
-      db.exec('COMMIT');
       return code;
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+    });
   }
 
   /** Notes that a user copied an offer's code; the first copy counts. */
@@ -134,7 +135,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     let total = 0;
     for (const v of attempts.values()) total += v.filter((t) => t > since).length;
     if (mine.length >= MAX_FAILS || total >= MAX_FAILS_TOTAL) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
-    const given = crypto.createHash('sha256').update(String(req.body?.password || '')).digest('hex');
+    const given = crypto.createHash('sha256').update(typeof req.body?.password === 'string' ? req.body.password : '').digest('hex');
     if (!same(given, crypto.createHash('sha256').update(password).digest('hex'))) {
       attempts.set(caller(req), [...mine, Date.now()]);
       return res.status(401).json({ error: 'That password is not right.' });
@@ -156,6 +157,8 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   const count = (sql, ...args) => q(sql).get(...args).n;
   app.get('/admin-api/overview', (req, res) => {
     const day = Date.now() - 86400000;
+    const per = new Map(q(`SELECT x.character_id AS id, COUNT(DISTINCT x.id) AS matches, COUNT(m.id) AS messages
+      FROM matches x LEFT JOIN messages m ON m.match_id = x.id AND m.sender != 'system' GROUP BY x.character_id`).all().map((r) => [r.id, r]));
     res.json({
       users: count('SELECT COUNT(*) AS n FROM users WHERE name IS NOT NULL'),
       newUsers: count('SELECT COUNT(*) AS n FROM users WHERE name IS NOT NULL AND created_at > ?', day),
@@ -167,18 +170,16 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       voiceMessages: count("SELECT COUNT(*) AS n FROM messages WHERE kind = 'voice'"),
       offersSent: count('SELECT COUNT(*) AS n FROM offer_grants'),
       offersCopied: count('SELECT COUNT(*) AS n FROM offer_grants WHERE copied_at IS NOT NULL'),
+      openReports: count('SELECT COUNT(*) AS n FROM reports WHERE resolved = 0'),
       ai: { available: hasAi, on: !!getAi() },
-      byCharacter: CHARACTERS.map((c) => ({
-        id: c.id, name: c.name,
-        matches: count('SELECT COUNT(*) AS n FROM matches WHERE character_id = ?', c.id),
-        messages: count("SELECT COUNT(*) AS n FROM messages m JOIN matches x ON x.id = m.match_id WHERE x.character_id = ? AND m.sender != 'system'", c.id),
-      })),
+      byCharacter: CHARACTERS.map((c) => ({ id: c.id, name: c.name, matches: per.get(c.id)?.matches || 0, messages: per.get(c.id)?.messages || 0 }))
+        .sort((a, b) => b.messages - a.messages || b.matches - a.matches),
     });
   });
 
   // --- offers ------------------------------------------------------------
   function readOffer(body, id = null) {
-    const text = (v, max) => String(v ?? '').trim().slice(0, max);
+    const text = str;
     const o = {
       kind: OFFER_KINDS.includes(body.kind) ? body.kind : 'coupon',
       title: text(body.title, 80), code: text(body.code, 60), value: text(body.value, 40), description: text(body.description, 300),
@@ -237,16 +238,13 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     res.json({ ok: true });
   });
   app.delete('/admin-api/users/:id', (req, res) => {
-    const id = req.params.id;
-    q('DELETE FROM messages WHERE match_id IN (SELECT id FROM matches WHERE user_id = ?)').run(id);
-    // Offers and pictures they already had still count against the caps.
-    for (const t of ['matches', 'swipes', 'rewards', 'media']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(id);
-    q('DELETE FROM users WHERE id = ?').run(id);
+    // The same as when they delete their own data: offers and pictures they already had still count against the caps.
+    deleteUser(db, req.params.id);
     res.json({ ok: true });
   });
 
   // --- characters and settings -------------------------------------------
-  const characterView = (c) => ({ id: c.id, name: c.name, age: c.age, photo: `/people/${c.id}-1.jpg`, hidden: !!c.hidden, ...Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]])) });
+  const characterView = (c) => ({ id: c.id, name: c.name, age: c.age, photo: publicCharacter(c).photos[0]?.replace('.webp', '-s.webp') || null, look: c.look, hidden: !!c.hidden, ...Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]])) });
   app.get('/admin-api/characters', (req, res) => res.json({ characters: CHARACTERS.map(characterView) }));
   app.put('/admin-api/characters/:id', (req, res) => {
     const c = CHARACTERS.find((x) => x.id === req.params.id);
@@ -254,7 +252,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     const saved = setting('characters', {});
     const fields = {};
     for (const f of CHARACTER_FIELDS) {
-      const v = String(req.body?.[f] ?? '').trim().slice(0, 600);
+      const v = str(req.body?.[f], 600);
       if (v && v !== DEFAULT_CHARACTERS[c.id][f]) fields[f] = v;
     }
     saved[c.id] = { fields, hidden: !!req.body?.hidden };

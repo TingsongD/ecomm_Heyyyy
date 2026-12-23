@@ -11,8 +11,11 @@ const config: CapacitorConfig = {
   android: { allowMixedContent: false },
   plugins: {
     SplashScreen: { launchAutoHide: false, backgroundColor: '#202020', showSpinner: false },
-    PushNotifications: { presentationOptions: ['badge', 'sound', 'alert'] },
-    Keyboard: { resizeOnFullScreen: true },
+    // iOS replaced "alert" with these two: shown at the top of the screen, and kept in the notification list.
+    PushNotifications: { presentationOptions: ['badge', 'sound', 'banner', 'list'] },
+    // Light text on the status bar. The app draws under the bars and pads itself with the safe-area insets,
+    // and this also moves the page up when the Android keyboard opens.
+    SystemBars: { style: 'DARK', insetsHandling: 'native', initialViewportFitValueHint: 'cover' },
   },
 };
 

@@ -1,21 +1,23 @@
 # Wavelength for Android and iOS
 
 The phone apps are the same React app, packaged with [Capacitor](https://capacitorjs.com) 9.
-The web build is bundled inside each app, so screens open instantly and work offline enough to
-show a "Can't reach Wavelength" screen. The apps call the same Express server as the website.
+The web build is bundled inside each app, so screens open instantly, and without a connection the app
+says so and tries again by itself. The apps call the same Express server as the website, and load the
+characters' portraits from it, so new portraits need no app update and do not make the app bigger.
 
 ## What is different in the apps
 
 | Area | Website | Apps |
 | --- | --- | --- |
 | Sign-in | `wl_uid` cookie | Same id sent as `Authorization: Bearer`, kept in app storage. New ids come back in the `X-WL-Token` header. |
-| Live updates | `EventSource` | A streamed `fetch` with the bearer header (`src/events.js`). |
+| Live updates | `EventSource`, closed a minute after the tab is hidden | A streamed `fetch` with the bearer header (`src/events.js`), closed in the background. Both reconnect by themselves and fetch what they missed. |
 | Pictures and voice | Loaded by URL | Fetched with the header and shown as blob URLs (`src/media.js`), full-screen viewer on tap. |
 | Notifications | None | Push through APNs (iOS) and Firebase Cloud Messaging (Android), only when the app is closed. |
-| First run | Name and gender | Also asks for 18+ confirmation and whether replies may be written by AI (sent to OpenAI). |
-| Settings | - | AI replies on or off, privacy policy, terms, delete my data. |
-| Reporting | - | Flag button in each chat to report a character reply. Reports show in the admin API. |
-| Back button | Browser | Android back closes dialogs, then goes back, then leaves the app. |
+| First run | Name and interests, with a line that says who writes the replies | Also asks for 18+ confirmation and whether replies may be written by AI (sent to OpenAI). |
+| Settings | Same | AI replies on or off, privacy policy, terms, delete my data. |
+| Reporting | Same | Flag button in each chat to report a character reply. Reports show under Reports in the dashboard. |
+| Back button | Browser | Android back closes the picture, dialog or menu on top, then goes back, then leaves the app. |
+| Status bar and keyboard | - | Capacitor's built-in SystemBars, set in `capacitor.config.ts`. Screens pad themselves with the safe-area insets. |
 
 The server changes live in `server/mobile.js` (CORS, bearer tokens, reports, settings, account
 deletion, push tokens) and `server/push.js` (APNs and FCM senders with no extra packages).
@@ -29,7 +31,7 @@ Capacitor's CLI needs **Node 24** or newer.
 npm ci
 VITE_API_BASE=https://your-server.example npm run cap:sync   # builds dist/ and copies it into android/ and ios/
 npm run android   # opens Android Studio
-npm run ios       # opens Xcode (Mac only, Xcode 26 or newer)
+npm run ios       # opens Xcode (Mac only, Xcode 27 for Capacitor 9)
 ```
 
 App build settings (read at build time):
@@ -49,17 +51,24 @@ Server settings for the apps:
 | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` | Apple push key (.p8 text or path), its id, team id and bundle id. `APNS_SANDBOX=1` for development builds. |
 | `FCM_SERVICE_ACCOUNT` | Firebase service account JSON (text or path) for Android push. |
 
-App icons and splash screens are made from `public/icon.svg`:
-`npm i --no-save sharp && node scripts/make-app-icons.mjs`.
+App icons and the iOS launch picture are made from `public/icon.svg`:
+`npm i --no-save sharp && node scripts/make-app-icons.mjs`. Android draws its launch logo from
+`res/drawable/splash_icon.xml`.
 
 ## GitHub Actions
 
-`.github/workflows/mobile.yml` runs on every pull request:
+`.github/workflows/mobile.yml` runs on every pull request, except ones that only change documents:
 
-- **web**: tests and both web builds.
-- **android**: debug APK (downloadable from the run).
-- **android-smoke**: starts the server, runs the app on an Android emulator, saves a screenshot.
-- **ios**: simulator build with Xcode 26, runs it on an iPhone simulator, saves a screenshot.
+- **web**: tests, both web builds, and a new player's first visit in Chrome on a phone-sized and a
+  computer-sized screen (`scripts/smoke-web.mjs`), with pictures of each screen.
+- **android**: debug APK (downloadable from the run) and an unsigned release bundle, so a setting that only
+  breaks the release build is caught before release day.
+- **android-smoke**: starts the server and runs the shrunk release app, signed with a throwaway key, on an
+  Android emulator. Checks the first screen, the Back button and what shows without a connection
+  (`scripts/smoke-android.sh`), saves screenshots and notes the app's size, start time and memory on the run.
+- **ios**: simulator build with Xcode 27, runs it on an iPhone simulator, saves a screenshot.
+
+The repository is private, so macOS minutes count ten times.
 
 Run it by hand with **release** ticked to get a signed Play Store AAB and an App Store IPA, and
 **upload_testflight** to send the IPA to TestFlight. Those need these repository secrets:
@@ -92,8 +101,8 @@ These are the parts of the store rules this app is most likely to be judged on.
 - **Age rating**: romance-style chat with AI characters. Answer the questionnaires honestly; expect
   18+ (Apple) and Mature 17+ or Adults only (Google). The app asks for 18+ confirmation on first run.
 - **AI content**: Google Play requires in-app reporting of offensive AI output (the flag button) and
-  Apple 1.2 requires a way to report content. Someone needs to read and act on reports
-  (`GET /admin-api/reports`).
+  Apple 1.2 requires a way to report content and a contact address people can find. Someone needs to read
+  and act on reports: they are under Reports in the dashboard, and the overview counts the open ones.
 - **AI data sharing**: Apple 5.1.2(i) needs clear consent before personal data goes to a third-party
   AI. The first-run screen asks, and Settings can turn it off.
 - **Account deletion**: both stores require it. Settings > Delete my data does it in the app. Google
@@ -103,9 +112,9 @@ These are the parts of the store rules this app is most likely to be judged on.
   not link to buying digital goods outside the app.
 - **Privacy**: `public/privacy.html` and `public/terms.html` are drafts with placeholders. The iOS
   privacy manifest (`ios/App/App/PrivacyInfo.xcprivacy`) declares chat content, audio, photos and a
-  device id, none used for tracking. The App Store privacy labels and Play data safety form should
+  name, user id, game content, all linked to the person's id and none used for tracking. The App Store privacy labels and Play data safety form should
   match it.
 - **Google Play testing rule**: new personal developer accounts must run a closed test with at
   least 12 testers for 14 days before production. Organization accounts (D-U-N-S number) skip it.
-- **SDK levels**: Android targets API 37. iOS builds must use Xcode 26 / iOS 26 SDK; CI picks the
-  latest stable Xcode.
+- **SDK levels**: Google Play has required API 36 since August 31, 2026, and the app targets 37. Apple has
+  required Xcode 26 and the iOS 26 SDK since April 28, 2026; CI builds with Xcode 27, which Capacitor 9 asks for.

@@ -1,10 +1,13 @@
 import express from 'express';
+import compression from 'compression';
 import crypto from 'node:crypto';
-import path from 'node:path';
 import fs from 'node:fs';
 import { MORE } from './more.js';
-import { CHARACTERS, INTERESTS, LEVELS, byId, firstName, levelFor, publicCharacter } from './characters.js';
-import { planReply, typingEta, detectIntent } from './engine.js';
+import { CHARACTERS, INTERESTS, LEVELS, byId, canPicture, firstName, levelFor, publicCharacter, shortCharacter } from './characters.js';
+import { prepared, pruneVisitors, transact } from './db.js';
+import { planReply, planCrisis, isCrisis, typingEta, detectIntent } from './engine.js';
+import { jsonErrors, safely, str } from './http.js';
+import { serveSite } from './site.js';
 import { envAi } from './ai.js';
 import { setupAdmin, asksOffer } from './admin.js';
 import { mobileCors, migrateMobile, setupMobile, bearer, TOKEN_HEADER } from './mobile.js';
@@ -54,6 +57,15 @@ const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)
 // Whole words only, so "picked" or "pickles" is not a picture request.
 export const ASKS_PICTURE = /\b(?:photos?|pics?|selfies?|snapshots?|show me (?:you|your)|(?:send|take|draw)(?: me)? (?:a |another |one )?(?:pictures?|images?|drawings?))\b/i;
 
+// Only this site's own files run or load here. Pictures and voice messages may also come from memory (data: and blob:).
+const CSP = ["default-src 'self'", "img-src 'self' data: blob:", "media-src 'self' data: blob:", "font-src 'self' data:",
+  "style-src 'self' 'unsafe-inline'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+const MAX_STREAMS = 6;
+const isHttps = (req) => req.secure || req.headers['x-forwarded-proto'] === 'https';
+/** One home or office: a whole IPv6 network counts as one address, since a single device can use many of them. */
+const network = (ip) => (ip.includes(':') && !ip.includes('.') ? ip.split(':').slice(0, 4).join(':') : ip);
+const hash = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return h >>> 0; };
+
 export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD, push = envPush(), appOrigins } = {}) {
   const app = express();
   migrateMobile(db);
@@ -62,15 +74,26 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   app.disable('x-powered-by');
   // Behind a proxy (Render, Fly, Cloudflare), set TRUST_PROXY (for example to 1) so req.ip and req.secure are the visitor's.
   if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
+  let warned = !!process.env.TRUST_PROXY;
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'same-origin',
       'X-Frame-Options': 'DENY',
       'Permissions-Policy': 'camera=(), geolocation=(), microphone=(self)',
+      'Content-Security-Policy': CSP,
     });
+    if (isHttps(req)) res.set('Strict-Transport-Security', 'max-age=15552000');
+    if (!warned && req.headers['x-forwarded-for']) {
+      warned = true;
+      console.warn('A proxy is in front of this server but TRUST_PROXY is not set, so every visitor looks like one address and the new-player limit applies to all of them together. Set TRUST_PROXY=1.');
+    }
     next();
   });
+  // For the host's health check. It touches the database but, unlike /api, makes no player.
+  app.get('/healthz', (req, res) => { q('SELECT 1').get(); res.json({ ok: true }); });
+  // Everything with text in it goes out compressed, except the live event stream, which must not wait for a full buffer.
+  app.use(compression({ threshold: 1024, filter: (req, res) => !/event-stream/.test(String(res.getHeader('Content-Type'))) && compression.filter(req, res) }));
   // The admin can switch the model off; replies are then scripted.
   let ai = baseAi;
   // Only sending a message carries a picture, so only that route takes a large body.
@@ -78,16 +101,21 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   // An offer can carry a pool of up to 5,000 pasted codes, which does not fit the usual limit.
   app.use('/admin-api/offers', express.json({ limit: '400kb' }));
   app.use(express.json({ limit: '20kb' }));
+  app.use((req, res, next) => { req.body ??= {}; next(); });
 
   const streams = new Map(); // userId -> Set<res>
   let notifyPush = () => {};
   const emit = (userId, event, data) => {
-    for (const res of streams.get(userId) || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const live = streams.get(userId);
+    if (live) {
+      const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+      for (const res of live) res.write(text);
+    }
     // Nobody has the app open: a new message goes to their phone instead.
     if (event === 'new_message') notifyPush(userId, data);
   };
 
-  const q = (sql) => db.prepare(sql);
+  const q = prepared(db);
   const now = () => Date.now();
 
   const { pickOffer, grantOffer, markCopied } = setupAdmin(app, db, {
@@ -115,6 +143,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       canClaim: user.last_claim !== today,
       // Daily gems reset at midnight UTC.
       nextClaimAt: Date.parse(`${today}T00:00:00Z`) + 86400000,
+      // The times above are by this clock. A phone set a few minutes off would otherwise count down wrongly.
+      now: now(),
     };
   }
 
@@ -122,6 +152,12 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const u = q('SELECT * FROM users WHERE id = ?').get(id);
     return u ? regen(u) : null;
   };
+
+  // People who looked in and never started are cleared out after 30 days.
+  const tidy = () => { try { pruneVisitors(db); } catch (e) { console.error('Clearing old visitors failed:', e.message); } };
+  tidy();
+  const tidying = setInterval(tidy, 86400000);
+  tidying.unref();
 
   const newUsers = new Map(); // network address -> times it started a new player in the last hour
   app.use('/api', (req, res, next) => {
@@ -132,15 +168,14 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (!user) {
       const hourAgo = now() - 3600000;
       for (const [k, v] of newUsers) if (!v.some((t) => t > hourAgo)) newUsers.delete(k);
-      const from = req.ip || req.socket.remoteAddress || '';
+      const from = network(req.ip || req.socket.remoteAddress || '');
       const recent = (newUsers.get(from) || []).filter((t) => t > hourAgo);
       if (recent.length >= RULES.newUsersPerHour) return res.status(429).json({ error: 'Too many new visitors from this network. Try again later.' });
       newUsers.set(from, [...recent, now()]);
       id = crypto.randomBytes(16).toString('hex');
       q('INSERT INTO users (id, energy, energy_at, gems, created_at) VALUES (?, ?, ?, ?, ?)').run(
         id, RULES.maxEnergy, now(), RULES.startGems, now());
-      const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
-      res.setHeader('Set-Cookie', `wl_uid=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${https ? '; Secure' : ''}`);
+      res.setHeader('Set-Cookie', `wl_uid=${id}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`);
       res.setHeader(TOKEN_HEADER, id);
       user = getUser(id);
     }
@@ -157,11 +192,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   app.get('/api/me', (req, res) => {
-    res.json({ me: me(req.user), interests: INTERESTS, levels: LEVELS, rules: RULES });
+    res.json({ me: me(req.user), interests: INTERESTS, levels: LEVELS, rules: RULES, characters: CHARACTERS.filter((c) => !c.hidden).length });
   });
 
   app.post('/api/onboarding', (req, res) => {
-    const name = String(req.body.name || '').trim().slice(0, 30);
+    const name = str(req.body.name, 30);
     if (!name) return res.status(400).json({ error: 'Tell us what to call you.' });
     const interests = (Array.isArray(req.body.interests) ? req.body.interests : []).filter((i) => INTERESTS.includes(i));
     q('UPDATE users SET name = ?, interests = ? WHERE id = ?').run(name, JSON.stringify(interests), req.user.id);
@@ -171,11 +206,15 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   app.post('/api/reset', (req, res) => {
-    const ids = q('SELECT id FROM matches WHERE user_id = ?').all(req.user.id).map((m) => m.id);
-    for (const id of ids) q('DELETE FROM messages WHERE match_id = ?').run(id);
-    q('DELETE FROM media WHERE user_id = ?').run(req.user.id);
-    q('DELETE FROM matches WHERE user_id = ?').run(req.user.id);
-    q('DELETE FROM swipes WHERE user_id = ?').run(req.user.id);
+    transact(db, () => {
+      for (const { id } of q('SELECT id FROM matches WHERE user_id = ?').all(req.user.id)) {
+        q('DELETE FROM messages WHERE match_id = ?').run(id);
+        q('DELETE FROM pending_replies WHERE match_id = ?').run(id);
+      }
+      q('DELETE FROM media WHERE user_id = ?').run(req.user.id);
+      q('DELETE FROM matches WHERE user_id = ?').run(req.user.id);
+      q('DELETE FROM swipes WHERE user_id = ?').run(req.user.id);
+    });
     // The name, interests and wallet stay, so starting over cannot be used to farm gems.
     res.json({ ok: true });
   });
@@ -203,18 +242,25 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   // --- deck ------------------------------------------------------------
+  // Best matches first: shared interests, then characters with portraits, then an order of this person's own,
+  // so everyone does not meet the same names in the same alphabetical row. `limit` sends only the top of the deck.
   app.get('/api/deck', (req, res) => {
     const swiped = new Set(q('SELECT character_id FROM swipes WHERE user_id = ?').all(req.user.id).map((s) => s.character_id));
-    const mine = JSON.parse(req.user.interests);
-    const deck = CHARACTERS.filter((c) => !c.hidden && !swiped.has(c.id))
-      .map((c) => ({ ...publicCharacter(c), shared: c.interests.filter((i) => mine.includes(i)) }))
-      .sort((a, b) => b.shared.length - a.shared.length);
+    const mine = new Set(JSON.parse(req.user.interests));
+    const left = CHARACTERS.filter((c) => !c.hidden && !swiped.has(c.id))
+      .map((c) => ({ c, shared: c.interests.filter((i) => mine.has(i)), photo: canPicture(c.id) ? 1 : 0, own: hash(req.user.id + c.id) }))
+      .sort((a, b) => b.shared.length - a.shared.length || b.photo - a.photo || a.own - b.own);
+    const limit = Number.parseInt(req.query.limit, 10);
     const passed = q('SELECT COUNT(*) AS n FROM swipes WHERE user_id = ? AND liked = 0').get(req.user.id).n;
-    res.json({ deck, passed });
+    res.json({
+      deck: (limit > 0 ? left.slice(0, limit) : left).map(({ c, shared }) => ({ ...publicCharacter(c), shared })),
+      total: left.length,
+      passed,
+    });
   });
 
   app.post('/api/swipe/undo', (req, res) => {
-    const r = q('DELETE FROM swipes WHERE user_id = ? AND character_id = ? AND liked = 0').run(req.user.id, String(req.body.characterId));
+    const r = q('DELETE FROM swipes WHERE user_id = ? AND character_id = ? AND liked = 0').run(req.user.id, str(req.body.characterId));
     if (!r.changes) return res.status(409).json({ error: 'Nothing to undo.' });
     res.json({ ok: true });
   });
@@ -225,7 +271,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   app.post('/api/swipe', (req, res) => {
-    const c = byId[req.body.characterId];
+    const c = byId[str(req.body.characterId)];
     if (!c) return res.status(404).json({ error: 'Unknown character.' });
     const liked = req.body.like ? 1 : 0;
     q('INSERT OR REPLACE INTO swipes (user_id, character_id, liked) VALUES (?, ?, ?)').run(req.user.id, c.id, liked);
@@ -233,7 +279,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     q('INSERT OR IGNORE INTO matches (user_id, character_id, created_at) VALUES (?, ?, ?)').run(req.user.id, c.id, now());
     const match = q('SELECT * FROM matches WHERE user_id = ? AND character_id = ?').get(req.user.id, c.id);
     const count = q('SELECT COUNT(*) AS n FROM messages WHERE match_id = ?').get(match.id).n;
-    if (!count) deliver(match.id, [{ kind: 'text', text: c.opener }], 0, 1500);
+    // Liking twice in a row (a double tap, or a retry on a slow connection) must not send the opener twice.
+    if (!count && !replying.has(match.id)) deliver(match.id, [{ kind: 'text', text: c.opener }], 0, { lead: 1500 });
     res.json({ match: matchView(match) });
   });
 
@@ -281,23 +328,40 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     return m;
   };
 
+  // One query for the whole list, and only what the list shows. The rest of a match comes when its chat is opened.
   app.get('/api/matches', (req, res) => {
-    const rows = q('SELECT * FROM matches WHERE user_id = ?').all(req.user.id);
-    const list = rows.map(matchView).sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0));
-    res.json({ matches: list });
+    const rows = q(`SELECT m.*, g.id AS gid, g.sender, g.kind, g.text, g.meta, g.seen, g.created_at AS at,
+        (SELECT COUNT(*) FROM messages u WHERE u.match_id = m.id AND u.seen = 0 AND u.sender != 'user') AS unread
+      FROM matches m LEFT JOIN messages g ON g.id = (SELECT MAX(id) FROM messages WHERE match_id = m.id)
+      WHERE m.user_id = ? ORDER BY g.created_at DESC, g.id DESC`).all(req.user.id);
+    res.json({
+      matches: rows.map((m) => {
+        const last = m.gid && msgView({ id: m.gid, match_id: m.id, sender: m.sender, kind: m.kind, text: m.text.slice(0, 160), meta: m.meta, seen: m.seen, created_at: m.at });
+        return {
+          id: m.id, character: shortCharacter(byId[m.character_id]), score: m.score, level: levelFor(m.score),
+          ended: !!m.ended, replying: replying.has(m.id), unread: m.unread, last: last || null,
+        };
+      }),
+    });
   });
 
   app.get('/api/chat/:id/messages', (req, res) => {
     const m = ownMatch(req, res);
     if (!m) return;
-    const rows = q('SELECT * FROM messages WHERE match_id = ? ORDER BY id').all(m.id);
-    res.json({ messages: rows.map(msgView), match: matchView(m), typing: replying.has(m.id) });
+    // `limit` sends the newest ones only, and `before` the ones just older than a message already on screen.
+    const limit = Math.min(200, Number.parseInt(req.query.limit, 10) || 0);
+    const before = Number.parseInt(req.query.before, 10) || Number.MAX_SAFE_INTEGER;
+    const rows = limit > 0
+      ? q('SELECT * FROM messages WHERE match_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(m.id, before, limit + 1).reverse()
+      : q('SELECT * FROM messages WHERE match_id = ? ORDER BY id').all(m.id);
+    const more = limit > 0 && rows.length > limit;
+    res.json({ messages: (more ? rows.slice(1) : rows).map(msgView), more, match: matchView(m), typing: replying.has(m.id) });
   });
 
   app.post('/api/chat/:id/read', (req, res) => {
     const m = ownMatch(req, res);
     if (!m) return;
-    q("UPDATE messages SET seen = 1 WHERE match_id = ? AND sender != 'user'").run(m.id);
+    q("UPDATE messages SET seen = 1 WHERE match_id = ? AND seen = 0 AND sender != 'user'").run(m.id);
     res.json({ ok: true });
   });
 
@@ -340,10 +404,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   app.get('/api/media/:id', (req, res) => {
-    const row = q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(req.params.id), req.user.id);
+    const row = q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!row) return res.status(404).json({ error: 'No such picture.' });
-    const data = Buffer.from(row.data);
-    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' });
+    const data = Buffer.from(row.data.buffer, row.data.byteOffset, row.data.byteLength);
+    // A stored picture never changes, so the browser keeps its own copy for a month instead of fetching it on every visit.
+    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, max-age=2592000, immutable', 'Accept-Ranges': 'bytes' });
     // Safari only plays audio it can fetch in byte ranges.
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     if (!range || (!range[1] && !range[2])) return res.send(data);
@@ -388,106 +453,146 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     return notes;
   }
 
-  const typing = new Set();
   // Matches with a reply still being delivered; no new message is accepted until it finishes.
   const replying = new Set();
   const timers = new Set();
+  // A failure in a delayed step is logged. Left alone it would stop the server for everyone.
   const later = (fn, ms) => {
-    const t = setTimeout(() => { timers.delete(t); fn(); }, ms * pace);
+    const t = setTimeout(() => {
+      timers.delete(t);
+      try { fn(); } catch (e) { console.error('Delayed step failed:', e); }
+    }, ms);
     timers.add(t);
+    return t;
   };
+  const matchRow = (id) => q('SELECT * FROM matches WHERE id = ?').get(id);
 
-  /** Sends the character's messages one at a time with a typing indicator before each. */
-  function deliver(matchId, messages, delta, leadMs = 700) {
-    const match = q('SELECT * FROM matches WHERE id = ?').get(matchId);
-    if (!match) return replying.delete(matchId);
-    const userId = match.user_id;
-    const exists = () => q('SELECT 1 FROM matches WHERE id = ?').get(matchId);
-    const stop = () => { typing.delete(matchId); replying.delete(matchId); };
+  // What is still to be said is kept in the database until it is, so a restart or a deploy loses no reply.
+  const keepPending = (matchId, messages, delta) => q('INSERT OR REPLACE INTO pending_replies (match_id, messages, delta, at) VALUES (?, ?, ?, ?)')
+    .run(matchId, JSON.stringify(messages), delta, now());
+  const dropPending = (matchId) => q('DELETE FROM pending_replies WHERE match_id = ?').run(matchId);
+
+  const markSeen = (matchId, userId) => {
+    if (q("UPDATE messages SET seen = 1 WHERE match_id = ? AND seen = 0 AND sender = 'user'").run(matchId).changes) emit(userId, 'read', { matchId });
+  };
+  const showTyping = (matchId, userId, etaMs) => emit(userId, 'typing', { matchId, etaMs });
+
+  /** Makes the picture or recording a message asks for. The model can be switched off meanwhile; that counts as a failure. */
+  const produce = async (msg, characterId) => (msg.make === 'speak' ? ai?.speak(characterId, msg.text) : ai?.picture(characterId, msg.prompt));
+
+  /**
+   * Sends the character's messages one at a time with a typing indicator before each.
+   * `lead` is the pause before they read what was sent. `spent` is how long the reply already took to write,
+   * which counts towards the pauses, so a slow model does not make anyone wait twice.
+   */
+  function deliver(matchId, messages, delta, { lead = 700, spent = 0 } = {}) {
+    const match = matchRow(matchId);
+    const stop = () => { replying.delete(matchId); dropPending(matchId); };
+    if (!match || !messages.length) return stop();
+    const { user_id: userId, character_id: characterId } = match;
     replying.add(matchId);
+    keepPending(matchId, messages, delta);
     let i = 0;
-    const step = () => {
-      if (!exists()) return stop();
+    let credit = spent;
+    const pause = (ms, atLeast = 0) => {
+      const full = ms * pace;
+      const wait = Math.max(Math.min(full, atLeast * pace), full - credit);
+      credit = Math.max(0, credit - (full - wait));
+      return wait;
+    };
+    const guard = (fn) => (...args) => {
+      try { return fn(...args); } catch (e) {
+        console.error('Delivering a reply failed:', e);
+        try { stop(); } catch { replying.delete(matchId); }
+      }
+    };
+    /** Nothing else is coming, so the browser stops showing them as typing. */
+    const quiet = () => {
+      emit(userId, 'new_message', { matchId, messages: [], match: { ...matchView(matchRow(matchId)), replying: false }, delta: 0 });
+      stop();
+    };
+    const skip = () => {
+      i += 1;
+      if (i < messages.length) return later(step, 300 * pace);
+      return quiet();
+    };
+    const step = guard(() => {
+      if (!matchRow(matchId)) return stop();
       const msg = messages[i];
-      const eta = msg.make && msg.kind !== 'voice' ? 20000 : typingEta(msg.text);
-      typing.add(matchId);
-      emit(userId, 'typing', { matchId, etaMs: eta * pace });
-      // A generated picture takes as long as the model does; if it fails, the message is skipped.
-      // The model can be switched off while a reply is queued; that counts as a failure too.
-      const ready = msg.make ? Promise.resolve().then(msg.make).catch(() => null) : null;
-      const land = (made) => {
-        typing.delete(matchId);
-        if (!exists()) return stop();
-        if (msg.make && !made && msg.kind !== 'voice') {
-          i += 1;
-          if (i < messages.length) return later(step, 300);
-          // Nothing else is coming, so tell the browser the character has stopped typing.
-          emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
-          return stop();
+      const eta = pause(msg.make === 'picture' ? 20000 : typingEta(msg.text), 400);
+      showTyping(matchId, userId, eta);
+      // A picture or recording takes as long as the model does.
+      if (msg.make) return produce(msg, characterId).catch(() => null).then(land);
+      return later(land, eta);
+    });
+    const land = guard((made) => {
+      const m = matchRow(matchId);
+      if (!m) return stop();
+      const msg = messages[i];
+      // A picture that could not be made is left out. A voice reply that could not be spoken arrives as text.
+      if (msg.make === 'picture' && !made) return skip();
+      let sent = null;
+      transact(db, () => {
+        if (msg.kind === 'offer') {
+          // An offer that ran out while the character was typing is not sent.
+          const code = grantOffer(msg.meta.offerId, userId, matchId, m.character_id, levelFor(m.score).level);
+          if (!code) return;
+          msg.meta = { ...msg.meta, code };
         }
-        // An offer that ran out while the character was typing is not sent.
-        const om = msg.kind === 'offer' && q('SELECT character_id, score FROM matches WHERE id = ?').get(matchId);
-        const code = om && grantOffer(msg.meta.offerId, userId, matchId, om.character_id, levelFor(om.score).level);
-        if (code) msg.meta = { ...msg.meta, code };
-        if (msg.kind === 'offer' && !code) {
-          i += 1;
-          if (i < messages.length) return later(step, 300);
-          emit(userId, 'new_message', { matchId, messages: [], match: matchView(q('SELECT * FROM matches WHERE id = ?').get(matchId)), delta: 0 });
-          return stop();
-        }
-        // A voice reply that could not be spoken arrives as text instead.
-        const row = insertMessage(matchId, 'character', msg.make && !made ? 'text' : msg.kind, msg.text, made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
+        const row = insertMessage(matchId, 'character', msg.make === 'speak' && !made ? 'text' : msg.kind, msg.text,
+          made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {});
         const notes = i === 0 && delta ? applyDelta(matchId, delta) : [];
-        const systems = notes.map((n) => insertMessage(matchId, 'system', 'system', n));
-        const fresh = q('SELECT * FROM matches WHERE id = ?').get(matchId);
-        emit(userId, 'new_message', {
-          matchId, messages: [row, ...systems].map(msgView), match: matchView(fresh), delta: i === 0 ? delta : 0,
-        });
-        if (notes.length) pushWallet(userId);
+        const fresh = matchRow(matchId);
         // A new level can come with a gift card or code from the admin's offers.
         if (notes.some((n) => n.includes(' are now ')) && !fresh.ended && !messages.some((x) => x.kind === 'offer')) {
           const offer = pickOffer(userId, fresh.character_id, levelFor(fresh.score).level, 'level_up');
           if (offer) messages.push(offer);
         }
-        i += 1;
-        if (i < messages.length && !fresh.ended) return later(step, 600);
-        if (messages.slice(i).some((x) => x.kind === 'postcard')) {
+        if (fresh.ended && messages.slice(i + 1).some((x) => x.kind === 'postcard')) {
           // The chat ended before the postcard went out, so it can be sent again later.
-          const state = JSON.parse(fresh.state);
-          state.postcardSent = false;
-          q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), matchId);
+          q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(fresh.state), postcardSent: false }), matchId);
         }
-        stop();
-      };
-      if (ready) ready.then(land); else later(land, eta);
-    };
-    later(() => {
-      if (!exists()) return stop();
-      q("UPDATE messages SET seen = 1 WHERE match_id = ? AND sender = 'user'").run(matchId);
-      emit(userId, 'read', { matchId });
-      step();
-    }, leadMs);
+        if (i + 1 < messages.length && !fresh.ended) keepPending(matchId, messages.slice(i + 1), 0); else dropPending(matchId);
+        sent = { rows: [row, ...notes.map((n) => insertMessage(matchId, 'system', 'system', n))], notes, ended: !!fresh.ended };
+      });
+      if (!sent) return skip();
+      const last = i + 1 >= messages.length || sent.ended;
+      emit(userId, 'new_message', {
+        matchId, messages: sent.rows.map(msgView), match: { ...matchView(matchRow(matchId)), replying: !last }, delta: i === 0 ? delta : 0,
+      });
+      if (sent.notes.length) pushWallet(userId);
+      i += 1;
+      if (last) return stop();
+      return later(step, 600 * pace);
+    });
+    later(guard(() => {
+      if (!matchRow(matchId)) return stop();
+      markSeen(matchId, userId);
+      return step();
+    }), pause(lead));
   }
 
   const spendEnergy = (user) => q('UPDATE users SET energy = energy - 1, energy_at = ? WHERE id = ?').run(
     user.energy >= RULES.maxEnergy ? now() : user.energy_at, user.id);
 
-  app.post('/api/chat/:id/send', async (req, res) => {
+  app.post('/api/chat/:id/send', safely(async (req, res) => {
+    const { choiceId: chosen, image: sentImage, voice: sentVoice } = req.body;
     // A recording is turned into words first. The chat is read after that, since it can change meanwhile.
     let voice = null;
-    if (req.body.voice != null && req.body.choiceId == null && req.body.image == null) {
-      const found = VOICE_URL.exec(String(req.body.voice));
+    if (sentVoice != null && chosen == null && sentImage == null) {
+      const found = typeof sentVoice === 'string' && VOICE_URL.exec(sentVoice);
       const data = found && Buffer.from(found[2], 'base64');
       if (!data || !data.length) return res.status(400).json({ error: 'That recording could not be read.' });
       if (data.length > RULES.maxVoiceBytes) return res.status(413).json({ error: 'That recording is too long.' });
       if (!ai) return res.status(503).json({ error: 'Voice messages need the AI model, which is switched off.' });
       if (!req.user.ai_ok) return res.status(403).json({ error: 'Voice messages need AI replies, which are off in your settings.' });
-      if (!takeAi(req.user.id)) return res.status(429).json({ error: 'Voice messages are resting for today. Type instead?' });
       const before = ownMatch(req, res);
       if (!before) return;
       if (before.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
       if (replying.has(before.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
       if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
+      // Taken last: a recording that is turned away above costs nothing and uses up none of the day's allowance.
+      if (!takeAi(req.user.id)) return res.status(429).json({ error: 'Voice messages are resting for today. Type instead?' });
       replying.add(before.id);
       let heard = null;
       try { heard = await ai.transcribe(found[1], data); } finally { replying.delete(before.id); }
@@ -508,113 +613,134 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (replying.has(m.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
-    const choiceId = Number.isInteger(req.body.choiceId) ? req.body.choiceId : null;
-    let text = voice ? voice.text : String(req.body.text || '').trim().slice(0, 500);
+    const choiceId = Number.isInteger(chosen) ? chosen : null;
+    let text = voice ? voice.text : str(req.body.text, 500);
     if (choiceId != null) {
       const ch = state.pending && c.prompts[state.pending.prompt]?.choices[choiceId];
       if (!ch) return res.status(400).json({ error: 'That choice is no longer available.' });
       text = ch.text;
     }
     let image = null;
-    if (req.body.image != null && choiceId == null) {
-      const found = IMAGE_URL.exec(String(req.body.image));
+    if (sentImage != null && choiceId == null) {
+      const found = typeof sentImage === 'string' && IMAGE_URL.exec(sentImage);
       const data = found && Buffer.from(found[2], 'base64');
       if (!data || !data.length) return res.status(400).json({ error: 'That picture could not be read.' });
       if (data.length > RULES.maxImageBytes) return res.status(413).json({ error: 'That picture is too large.' });
-      image = { mime: found[1], data, url: req.body.image };
+      image = { mime: found[1], data };
     }
     if (!text && !image && !voice) return res.status(400).json({ error: 'Write something first.' });
     if (req.user.energy < 1) return res.status(402).json({ error: 'Out of energy.' });
-    spendEnergy(req.user);
-    // Answering retires the choices on the prompt it answers.
-    const lastPrompt = q("SELECT * FROM messages WHERE match_id = ? AND sender = 'character' ORDER BY id DESC LIMIT 1").get(m.id);
-    if (lastPrompt) {
-      const meta = JSON.parse(lastPrompt.meta);
-      if (meta.choices) {
-        delete meta.choices;
-        q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), lastPrompt.id);
-      }
-    }
-    replying.add(m.id);
-    const mine = image
-      ? insertMessage(m.id, 'user', 'image', text, { media: saveMedia(req.user.id, image.mime, image.data) })
-      : voice ? insertMessage(m.id, 'user', 'voice', text, { media: saveMedia(req.user.id, voice.mime, voice.data) })
-        : insertMessage(m.id, 'user', 'text', text);
-    const plan = planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: levelFor(m.score).level });
+
+    const level = levelFor(m.score);
+    const usesAi = choiceId == null && !!ai && !!req.user.ai_ok;
+    const crisis = choiceId == null && isCrisis(text);
+    const plan = crisis ? planCrisis(state)
+      : planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: level.level });
     // Without a model nobody can see the picture, so the character asks about it instead of guessing.
-    if (image && !(ai && req.user.ai_ok)) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
-    if (levelFor(m.score).level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
+    if (image && !usesAi && !crisis) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
+    if (!crisis && level.level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
       state.keepsakeSent = true;
       const k = MORE[c.id].keepsake;
       plan.messages.push({ kind: 'text', text: 'I’ve been keeping one photo back. It’s yours if you want it.' },
         { kind: 'postcard', text: k.caption, meta: { scene: k.scene, locked: true, cost: RULES.keepsakeCost } });
     }
-    q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+
+    const mine = transact(db, () => {
+      // Asking for help is never paid for.
+      if (!crisis) spendEnergy(req.user);
+      // Answering retires the choices on the prompt it answers.
+      const lastPrompt = q("SELECT * FROM messages WHERE match_id = ? AND sender = 'character' ORDER BY id DESC LIMIT 1").get(m.id);
+      const meta = lastPrompt && JSON.parse(lastPrompt.meta);
+      if (meta?.choices) {
+        delete meta.choices;
+        q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), lastPrompt.id);
+      }
+      q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+      // The scripted answer is saved with the message, so there is one to give even if the server stops while the model writes.
+      keepPending(m.id, plan.messages, plan.delta);
+      if (image) return insertMessage(m.id, 'user', 'image', text, { media: saveMedia(req.user.id, image.mime, image.data) });
+      if (voice) return insertMessage(m.id, 'user', 'voice', text, { media: saveMedia(req.user.id, voice.mime, voice.data) });
+      return insertMessage(m.id, 'user', 'text', text);
+    });
+    replying.add(m.id);
     res.json({ message: msgView(mine), wallet: wallet(getUser(req.user.id)) });
 
-    // The response has gone, so nothing below may throw: an error would stop the process and leave the chat locked.
+    // The response has gone, so nothing below may throw: the chat would stay locked.
+    const began = now();
+    let offer = null;
     try {
-      await writeReply();
+      if (!crisis) offer = giftFor(m, c, plan, text, level.level);
+      // They read it and start typing while the model writes, instead of after it.
+      if (usesAi && !crisis && (image || detectIntent(text) !== 'rude') && takeAi(req.user.id)) {
+        const cue = later(() => {
+          if (!replying.has(m.id) || !matchRow(m.id)) return;
+          markSeen(m.id, req.user.id);
+          showTyping(m.id, req.user.id, 20000);
+        }, 700 * pace);
+        try { await writeReply(req.user, m, c, plan, { text, voice: !!voice, offer, level }); } finally { clearTimeout(cue); timers.delete(cue); }
+      }
     } catch (e) {
-      console.error('Reply failed:', e);
-      try { deliver(m.id, plan.messages.filter((x) => !x.make), plan.delta); } catch (e2) {
-        console.error('Scripted fallback failed:', e2);
-        replying.delete(m.id);
-        typing.delete(m.id);
-        emit(req.user.id, 'new_message', { matchId: m.id, messages: [], match: matchView(m), delta: 0 });
-      }
-    }
-
-    async function writeReply() {
-    // A gift comes when they ask for one, or unprompted after a warm message.
-    const busy = plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices);
-    const offer = plan.delta < 0 ? null
-      : asksOffer(text) ? pickOffer(req.user.id, c.id, levelFor(m.score).level, 'ask')
-        : plan.delta > 0 && !busy ? pickOffer(req.user.id, c.id, levelFor(m.score).level, 'chat') : null;
-    if (choiceId == null && ai && req.user.ai_ok && (image || detectIntent(text) !== 'rude') && takeAi(req.user.id)) {
-      const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
-      // Her own messages since her last picture; none in view counts as long enough ago.
-      const lastPic = rows.findLastIndex((r) => r.sender === 'character' && r.kind === 'image');
-      const sinceLast = lastPic < 0 ? RULES.pictureGap : rows.slice(lastPic + 1).filter((r) => r.sender === 'character').length;
-      // The model is shown their last few pictures, so a follow-up question about one can be answered.
-      const shown = new Set(rows.filter((r) => r.sender === 'user' && r.kind === 'image').slice(-3).map((r) => r.id));
-      const history = rows.map((r) => {
-        const pic = shown.has(r.id) && q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(String(JSON.parse(r.meta || '{}').media), req.user.id);
-        return {
-          sender: r.sender,
-          text: r.sender !== 'user' && r.kind === 'image' ? `[You sent a picture] ${r.text}` : r.text,
-          image: pic ? `data:${pic.mime};base64,${Buffer.from(pic.data).toString('base64')}` : null,
-        };
-      });
-      const mayPhoto = (ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap) && takePicture(req.user.id);
-      const written = await ai.reply(c.id, history, { levelName: levelFor(m.score).name, userName: req.user.name, mayPhoto, offer: offer?.meta });
-      // A picture that was allowed but not sent does not count against the cap.
-      if (mayPhoto && !written?.photo) q('DELETE FROM picture_log WHERE rowid = (SELECT MAX(rowid) FROM picture_log WHERE user_id = ?)').run(req.user.id);
-      if (written) {
-        // The model says how the message landed, so the relationship follows the conversation, not keywords.
-        // Repeating yourself still earns nothing, and the scripted rudeness check still applies.
-        if (Number.isInteger(written.mood) && plan.delta !== 0) plan.delta = Math.max(-4, Math.min(3, written.mood));
-        // Speaking the reply is a second paid call, so it takes its own slot; with none left the reply comes as text.
-        plan.messages[0] = voice && takeAi(req.user.id)
-          ? { kind: 'voice', text: written.text, make: () => ai.speak(c.id, written.text) }
-          : { kind: 'text', text: written.text };
-        if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: () => ai.picture(c.id, written.photo) });
-      }
+      console.error('Reply failed, using the scripted one:', e);
+      plan.messages = plan.messages.filter((x) => !x.make);
     }
     if (offer) plan.messages.push(offer);
-    deliver(m.id, plan.messages, plan.delta);
+    try {
+      deliver(m.id, plan.messages, plan.delta, { spent: now() - began });
+    } catch (e) {
+      console.error('Delivering a reply failed:', e);
+      replying.delete(m.id);
     }
-  });
+  }));
+
+  /** A gift comes when they ask for one, or unprompted after a warm message. */
+  function giftFor(m, c, plan, text, level) {
+    if (plan.delta < 0) return null;
+    if (asksOffer(text)) return pickOffer(m.user_id, c.id, level, 'ask');
+    const busy = plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices);
+    return plan.delta > 0 && !busy ? pickOffer(m.user_id, c.id, level, 'chat') : null;
+  }
+
+  /** Has the model write the reply and puts it in the plan in place of the scripted one. */
+  async function writeReply(user, m, c, plan, { text, voice, offer, level }) {
+    const rows = q("SELECT * FROM messages WHERE match_id = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id).reverse();
+    // Their own messages since their last picture; none in view counts as long enough ago.
+    const lastPic = rows.findLastIndex((x) => x.sender === 'character' && x.kind === 'image');
+    const sinceLast = lastPic < 0 ? RULES.pictureGap : rows.slice(lastPic + 1).filter((x) => x.sender === 'character').length;
+    // The model is shown their last few pictures, so a follow-up question about one can be answered.
+    const shown = new Set(rows.filter((x) => x.sender === 'user' && x.kind === 'image').slice(-3).map((x) => x.id));
+    const history = rows.map((x) => {
+      const pic = shown.has(x.id) && q('SELECT mime, data FROM media WHERE id = ? AND user_id = ?').get(str(JSON.parse(x.meta || '{}').media), user.id);
+      return {
+        sender: x.sender,
+        text: x.sender !== 'user' && x.kind === 'image' ? `[You sent a picture] ${x.text}` : x.text,
+        image: pic ? `data:${pic.mime};base64,${Buffer.from(pic.data).toString('base64')}` : null,
+      };
+    });
+    // Only a character with a portrait can send pictures: they are made from it. Others are told not to promise one.
+    const mayPhoto = canPicture(c.id) && (ASKS_PICTURE.test(text) || sinceLast >= RULES.pictureGap) && takePicture(user.id);
+    const written = await ai?.reply(c.id, history, { levelName: level.name, userName: user.name, mayPhoto, offer: offer?.meta });
+    // A picture that was allowed but not sent does not count against the cap.
+    if (mayPhoto && !written?.photo) q('DELETE FROM picture_log WHERE rowid = (SELECT MAX(rowid) FROM picture_log WHERE user_id = ?)').run(user.id);
+    if (!written) return;
+    // The model says how the message landed, so the relationship follows the conversation, not keywords.
+    // Repeating yourself still earns nothing, and the scripted rudeness check still applies.
+    if (Number.isInteger(written.mood) && plan.delta !== 0) plan.delta = Math.max(-4, Math.min(3, written.mood));
+    // Speaking the reply is a second paid call, so it takes its own slot; with none left the reply comes as text.
+    plan.messages[0] = voice && takeAi(user.id) ? { kind: 'voice', text: written.text, make: 'speak' } : { kind: 'text', text: written.text };
+    if (written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: 'picture', prompt: written.photo });
+  }
 
   app.post('/api/chat/:id/rekindle', (req, res) => {
     const m = ownMatch(req, res);
     if (!m) return;
     if (!m.ended) return res.status(409).json({ error: 'This chat is still going.' });
-    if (!spendGems(req.user, RULES.rekindleCost)) return res.status(402).json({ error: 'Not enough gems.' });
-    q('UPDATE matches SET ended = 0, score = 10 WHERE id = ?').run(m.id);
-    const first = firstName(byId[m.character_id]);
-    const note = insertMessage(m.id, 'system', 'system', `You reached out again. ${first} is willing to start over.`);
-    const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
+    const note = transact(db, () => {
+      if (!spendGems(req.user, RULES.rekindleCost)) return null;
+      q('UPDATE matches SET ended = 0, score = 10 WHERE id = ?').run(m.id);
+      return insertMessage(m.id, 'system', 'system', `You reached out again. ${firstName(byId[m.character_id])} is willing to start over.`);
+    });
+    if (!note) return res.status(402).json({ error: 'Not enough gems.' });
+    const fresh = matchRow(m.id);
     res.json({ match: matchView(fresh), message: msgView(note), wallet: wallet(getUser(req.user.id)) });
     deliver(m.id, [{ kind: 'text', text: 'Okay. Clean slate. Hi again.' }], 0);
   });
@@ -625,9 +751,13 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (!row) return res.status(404).json({ error: 'No such message.' });
     const meta = JSON.parse(row.meta);
     if (!meta.locked) return res.json({ message: msgView(row), wallet: wallet(req.user) });
-    if (!spendGems(req.user, meta.cost || RULES.unlockCost)) return res.status(402).json({ error: 'Not enough gems.' });
-    meta.locked = false;
-    q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), row.id);
+    const paid = transact(db, () => {
+      if (!spendGems(req.user, meta.cost || RULES.unlockCost)) return false;
+      meta.locked = false;
+      q('UPDATE messages SET meta = ? WHERE id = ?').run(JSON.stringify(meta), row.id);
+      return true;
+    });
+    if (!paid) return res.status(402).json({ error: 'Not enough gems.' });
     res.json({ message: msgView({ ...row, meta: JSON.stringify(meta) }), wallet: wallet(getUser(req.user.id)) });
   });
 
@@ -673,11 +803,15 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       if (req.user.energy < RULES.dateEnergy) return res.status(402).json({ error: 'Not enough energy.' });
       // Gems are paid once; replays cost energy only.
       const gems = doneCount(state, idx) ? 0 : dt.gems;
-      if (gems && !spendGems(req.user, gems)) return res.status(402).json({ error: 'Not enough gems.' });
-      q('UPDATE users SET energy = energy - ?, energy_at = ? WHERE id = ?').run(
-        RULES.dateEnergy, req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
-      state.date = { idx, scene: 0, gained: 0 };
-      q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+      const paid = transact(db, () => {
+        if (gems && !spendGems(req.user, gems)) return false;
+        q('UPDATE users SET energy = energy - ?, energy_at = ? WHERE id = ?').run(
+          RULES.dateEnergy, req.user.energy >= RULES.maxEnergy ? now() : req.user.energy_at, req.user.id);
+        state.date = { idx, scene: 0, gained: 0 };
+        q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
+        return true;
+      });
+      if (!paid) return res.status(402).json({ error: 'Not enough gems.' });
     }
     res.json({ date: dateScene(c, state.date), wallet: wallet(getUser(req.user.id)) });
   });
@@ -689,7 +823,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const state = JSON.parse(m.state);
     const d = state.date;
     const dt = d && datesOf(c)[d.idx || 0];
-    const ch = d && dt.scenes[d.scene]?.choices[req.body.choiceId];
+    const ch = d && Number.isInteger(req.body.choiceId) && dt.scenes[d.scene]?.choices[req.body.choiceId];
     if (!ch) return res.status(400).json({ error: 'That choice is not available.' });
     d.scene += 1;
     d.outcome = ch.reply;
@@ -715,7 +849,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     // The character brings the date up afterwards, the first time through.
     if (view.finished && !replay && !fresh.ended && !replying.has(m.id)) {
       const offer = pickOffer(req.user.id, c.id, levelFor(fresh.score).level, 'date');
-      deliver(m.id, [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])], 0, 2500);
+      deliver(m.id, [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])], 0, { lead: 2500 });
     }
   });
 
@@ -724,20 +858,37 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
     res.write('retry: 2000\n\n');
-    const set = streams.get(req.user.id) || new Set();
-    streams.set(req.user.id, set);
+    const userId = req.user.id;
+    const set = streams.get(userId) || new Set();
+    streams.set(userId, set);
+    // A phone, a laptop and a few tabs are fine. Past that the oldest is closed, so one person cannot hold hundreds open.
+    if (set.size >= MAX_STREAMS) { const [oldest] = set; set.delete(oldest); oldest.end(); }
     set.add(res);
-    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
-    req.on('close', () => { clearInterval(ping); set.delete(res); });
+    const ping = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 20000);
+    res.on('error', () => {});
+    req.on('close', () => {
+      clearInterval(ping);
+      set.delete(res);
+      if (!set.size && streams.get(userId) === set) streams.delete(userId);
+    });
   });
 
   ({ notify: notifyPush } = setupMobile(app, db, { push, byId, hasStream: (userId) => (streams.get(userId)?.size || 0) > 0 }));
 
-  if (staticDir && fs.existsSync(staticDir)) {
-    app.use(express.static(staticDir, { index: false, maxAge: '1h' }));
-    app.get('*', (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(staticDir, 'index.html')));
-  }
+  app.use(['/api', '/admin-api'], (req, res) => res.status(404).json({ error: 'No such address.' }));
+  if (staticDir && fs.existsSync(staticDir)) serveSite(app, staticDir);
+  app.use(jsonErrors);
 
-  app.close = () => { for (const t of timers) clearTimeout(t); for (const s of streams.values()) for (const r of s) r.end(); };
+  // Replies that were on their way when the server last stopped go out now, a few at a time.
+  q('SELECT * FROM pending_replies ORDER BY at').all().forEach((row, n) => {
+    try { deliver(row.match_id, JSON.parse(row.messages), row.delta, { lead: 700 + n * 40 }); } catch (e) { console.error('Picking up a reply failed:', e); }
+  });
+
+  app.close = () => {
+    clearInterval(tidying);
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
+    for (const s of streams.values()) for (const res of s) res.end();
+  };
   return app;
 }

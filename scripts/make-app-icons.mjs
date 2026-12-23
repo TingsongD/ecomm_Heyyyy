@@ -1,7 +1,8 @@
-// Makes the Android and iOS app icons and splash screens from public/icon.svg.
+// Makes the Android and iOS app icons and the iOS launch picture from public/icon.svg.
+// Android's start screen is a vector: android/app/src/main/res/drawable/splash_icon.xml.
 // Run: npm i --no-save sharp && node scripts/make-app-icons.mjs
 import sharp from 'sharp';
-import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const BG = '#202020';
@@ -23,7 +24,7 @@ async function onCanvas(src, canvas, inner) {
 await png(square, 1024).flatten({ background: BG })
   .toFile('ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png');
 for (const f of readdirSync('ios/App/App/Assets.xcassets/Splash.imageset').filter((f) => f.endsWith('.png'))) {
-  await (await onCanvas(mark, { w: 2732, h: 2732 }, 600))
+  await (await onCanvas(mark, { w: 2732, h: 2732 }, 600)).png({ compressionLevel: 9 })
     .toFile(join('ios/App/App/Assets.xcassets/Splash.imageset', f));
 }
 
@@ -45,13 +46,4 @@ for (const [d, k] of Object.entries(dens)) {
 writeFileSync(join(res, 'values/ic_launcher_background.xml'),
   `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">${BG}</color>\n</resources>\n`);
 
-// Android splash screens.
-for (const dir of readdirSync(res).filter((d) => d.startsWith('drawable'))) {
-  const file = join(res, dir, 'splash.png');
-  if (!existsSync(file)) continue;
-  const { width, height } = await sharp(file).metadata();
-  await (await onCanvas(mark, { w: width, h: height }, Math.round(Math.min(width, height) * 0.3))).toFile(file + '.tmp');
-  writeFileSync(file, readFileSync(file + '.tmp'));
-  (await import('node:fs')).rmSync(file + '.tmp');
-}
-console.log('icons and splash screens written');
+console.log('icons and launch picture written');
