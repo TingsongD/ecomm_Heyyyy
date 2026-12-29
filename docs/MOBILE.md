@@ -2,26 +2,24 @@
 
 The phone apps are the same React app, packaged with [Capacitor](https://capacitorjs.com) 9.
 The web build is bundled inside each app, so screens open instantly, and without a connection the app
-says so and tries again by itself. The apps call the same Express server as the website, and load the
+says so and tries again by itself. The apps call the same Express server as the website and load the
 characters' portraits from it, so new portraits need no app update and do not make the app bigger.
 
 ## What is different in the apps
 
 | Area | Website | Apps |
 | --- | --- | --- |
-| Sign-in | HttpOnly `wl_uid` session cookie | Session token in app storage, sent as `Authorization: Bearer`. Save replacements from `X-WL-Token`. Player IDs are separate from these tokens. |
+| Sign-in | HttpOnly `wl_uid` session cookie | Send the stored token as `Authorization: Bearer <token>`. Write and read back `X-WL-Token` replacements before using them. A storage error pauses startup for retry. |
 | Live updates | `EventSource`, closed a minute after the tab is hidden | A streamed `fetch` with the bearer header (`src/events.js`), closed in the background. Both reconnect by themselves and fetch what they missed. |
 | Pictures and voice | Loaded by URL | Fetched with the header and shown as blob URLs (`src/media.js`), full-screen viewer on tap. |
-| Notifications | None | Push through APNs (iOS) and Firebase Cloud Messaging (Android), only when the app is closed. |
-| First run | Name, interests, 18+ confirmation and a choice between scripted replies and sharing new messages with OpenAI | Same as the website. |
-| Settings | Same | AI replies on or off, privacy policy, terms, delete my data. |
+| Notifications | None | APNs (iOS) and Firebase Cloud Messaging (Android). The server suppresses push while a live stream is open for the player. |
+| First run | Name, optional interests, 18+ confirmation, acceptance of current terms and a choice of scripted or AI replies when available. The opt-in names the configured provider. | Same as the website. |
+| Settings | AI consent, saved gifts, privacy policy, terms and account deletion. | Same, plus information about notification settings. |
 | Reporting | Same | Flag button in each chat to report a character reply. Reports show under Reports in the dashboard. |
 | Back button | Browser | Android back closes the picture, dialog or menu on top, then goes back, then leaves the app. |
 | Status bar and keyboard | - | Capacitor's built-in SystemBars, set in `capacitor.config.ts`. Screens pad themselves with the safe-area insets. |
 
-The server uses `server/sessions.js` for sign-in and credential migration. See the [upgrade steps](../README.md#upgrading-an-existing-installation) before deploying. App-specific routes live in `server/mobile.js` (CORS, bearer tokens, reports, settings, account
-deletion, push tokens) and `server/push.js` (APNs and FCM senders with no extra packages).
-`server/mobile.test.js` covers them.
+Read the [upgrade steps](../README.md#upgrading-an-existing-installation) and [client API changes](CLIENT.md) before updating a shipped client. `server/sessions.js` handles session migration. `server/app.js` handles onboarding and AI settings. `server/mobile.js` handles app origins, bearer tokens, reports, deletion and push registration. `server/push.js` sends notifications.
 
 ## Build on a computer
 
@@ -29,21 +27,24 @@ Capacitor's CLI needs **Node 24** or newer.
 
 ```bash
 npm ci
-VITE_API_BASE=https://your-server.example npm run cap:sync   # builds dist/ and copies it into android/ and ios/
-npm run android   # opens Android Studio
-npm run ios       # opens Xcode (Mac only, Xcode 27 for Capacitor 9)
+export VITE_API_BASE=https://your-server.example  # replace with your server origin
+export VITE_PUSH=0
+npm run android   # builds and syncs the web app, then opens Android Studio
+npm run ios       # builds and syncs the web app, then opens Xcode on a Mac
 ```
 
-App build settings (read at build time):
+Each command runs `cap:sync` again, so keep the environment variables set in that shell. To sync both projects without opening an IDE, use `npm run cap:sync`.
+
+### App build settings
 
 | Variable | Meaning |
 | --- | --- |
 | `VITE_API_BASE` | HTTPS address of the Wavelength server the apps talk to. Required. |
-| `VITE_PUSH` | `1` to ask for notification permission. Leave unset until Firebase and APNs are set up, because Android crashes on push registration without `google-services.json`. |
+| `VITE_PUSH` | Defaults to off. Set `1` once Firebase and APNs are ready. Android builds with push enabled require `android/app/google-services.json` with a client matching `APP_ID`. |
 | `APP_ID` | Bundle ID / application ID. Default `com.robanka.wavelength`. It cannot be changed after the first store upload. |
 | `VERSION_CODE`, `VERSION_NAME` | Android version numbers. CI uses the run number. |
 
-Server settings for the apps:
+### Server settings
 
 | Variable | Meaning |
 | --- | --- |
@@ -57,23 +58,33 @@ App icons and the iOS launch picture are made from `public/icon.svg`:
 
 ## GitHub Actions
 
-`.github/workflows/mobile.yml` runs on every pull request, except ones that only change documents:
+The [test workflow](../.github/workflows/test.yml) runs `npm test` on Node 22 for pull requests and pushes to `main`. The [mobile workflow](../.github/workflows/mobile.yml) runs on Node 24 for the same events unless only Markdown or files under `docs/` changed. It can also be started manually.
 
-- **web**: tests, both web builds, and a new player's first visit in Chrome on a phone-sized and a
-  computer-sized screen (`scripts/smoke-web.mjs`), with pictures of each screen.
-- **android**: debug APK (downloadable from the run) and an unsigned release bundle, so a setting that only
-  breaks the release build is caught before release day.
-- **android-smoke**: starts the server and runs the shrunk release app, signed with a throwaway key, on an
-  Android emulator. Checks the first screen, the Back button and what shows without a connection
-  (`scripts/smoke-android.sh`), saves screenshots and notes the app's size, start time and memory on the run.
-- **ios**: simulator build with Xcode 27, runs it on an iPhone simulator, saves a screenshot.
+| Job | What it checks |
+| --- | --- |
+| `web` | Full test suite, app and website builds, and Chrome smoke tests at phone and desktop sizes. |
+| `android` | Debug APK and unsigned release bundle. Signed AAB only on a manual release run. |
+| `android-smoke` | Release APK signed with a temporary key. Checks launch, Back and offline behavior on an emulator. |
+| `ios` | Simulator build, launch and screenshot. |
+| `ios-release` | Signed IPA only on a manual release run. TestFlight upload is a separate option on that run. |
 
-The repository is private, so macOS minutes count ten times.
+The emulator and simulator use localhost with push disabled. Test notification permission after the first match on a configured device. Background all clients for that player, send a test reply and check that tapping the notification opens the intended chat.
 
-Deploy the updated server first. Set `API_BASE` to its public HTTPS origin and independently set `RELEASE_API_ORIGIN` to the approved origin (no path). Signed CI builds verify both match, check the local notices, and request `/healthz` without redirects. The response must include `X-Wavelength-Service: api-v1` and `{"ok":true}`. Run `VITE_API_BASE="$API_BASE" node scripts/check-release.mjs` with `RELEASE_API_ORIGIN` exported to check locally. Localhost is for development only.
+## Before signing
 
-Run it by hand with **release** ticked to get a signed Play Store AAB and an App Store IPA, and
-**upload_testflight** to send the IPA to TestFlight. Those need these repository secrets:
+1. Deploy the updated server at the approved public HTTPS origin. Check that the proxy preserves the service header and responds directly to `GET /healthz` within ten seconds.
+2. Set the GitHub variable `API_BASE` to that origin. Independently set `RELEASE_API_ORIGIN` to the approved origin. Both must match and contain no path, query, credentials or fragment. Use a public hostname. IP literals and localhost fail the check.
+3. Check the local terms and privacy pages. The signing check looks for an effective date label, a contact link and unresolved placeholders. Review the published pages against the actual deployment as well.
+4. If `PUSH_ENABLED=1`, set the Firebase secret below and verify the Android package. Confirm the server has the corresponding delivery credentials.
+5. Run **Mobile apps** manually with **release** selected to sign the AAB and IPA. Select **upload_testflight** only when an upload is intended. Merging to `main` does not sign or upload store builds.
+
+To run the same server and notice checks locally, export `API_BASE` and `RELEASE_API_ORIGIN` in the current shell, then run the command from the repository root.
+
+```bash
+VITE_API_BASE="$API_BASE" node scripts/check-release.mjs
+```
+
+### Repository secrets
 
 | Secret | What it is |
 | --- | --- |
@@ -87,10 +98,7 @@ Repository variables: `API_BASE` (server address), `RELEASE_API_ORIGIN` (approve
 
 ## Hosting the server
 
-The apps need the server on a public HTTPS address. It needs a **persistent disk** (SQLite in
-`DATA_DIR`) and must allow **long-lived connections** (live updates). A small VM with Caddy or a
-host with volumes (Fly.io, Railway, Render with a disk) works. `Dockerfile` in the repo root
-builds and runs it; mount a volume at `/data`.
+The notices identify Google Cloud as the host. Use a persistent disk for `DATA_DIR` and allow long-lived event streams over HTTPS. Run a single application instance against the SQLite database. The [Dockerfile](../Dockerfile) defaults to port 3000 and stores data in `/data`. Mount the persistent volume there when using the image.
 
 ## Store review notes
 
