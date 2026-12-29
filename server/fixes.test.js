@@ -42,7 +42,7 @@ test('speaking a voice reply takes its own slot from the AI budget, and falls ba
   const { call, db, close } = await client(ai);
   const cap = RULES.aiPerUserPerDay;
   try {
-    await call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+    await call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
     const { match } = (await call('POST', '/api/swipe', { characterId: 'juno', like: true })).body;
     await settle();
     const used = () => db.prepare('SELECT COUNT(*) AS n FROM ai_log').get().n;

@@ -155,7 +155,7 @@ function Offers({ onSignedOut }) {
   const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
   const submit = (e) => {
     e.preventDefault();
-    const body = { ...form, expiresAt: form.expiresAt ? new Date(`${form.expiresAt}T23:59:59`).getTime() : null };
+    const body = { ...form, code: form.kind === 'gift_card' ? '' : form.code, expiresAt: form.expiresAt ? new Date(`${form.expiresAt}T23:59:59`).getTime() : null };
     call(form.id ? `/offers/${form.id}` : '/offers', form.id ? 'PUT' : 'POST', body).then(() => { setForm(BLANK); load(); }, fail);
   };
   const edit = (o) => {
@@ -175,13 +175,13 @@ function Offers({ onSignedOut }) {
           <div className="form-grid">
             <label>Type<select value={form.kind} onChange={set('kind')}>{Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>Title<input value={form.title} onChange={set('title')} placeholder="Coffee on us" maxLength={80} required /></label>
-            <label>Shared code<input value={form.code} onChange={set('code')} placeholder="WAVE-COFFEE-10" maxLength={60} required={!form.codes?.trim() && !form.pool} /></label>
+            {form.kind === 'coupon' && <label>Shared code<input value={form.code} onChange={set('code')} placeholder="WAVE-COFFEE-10" maxLength={60} required={!form.codes?.trim() && !form.pool} /></label>}
             <label>Value shown<input value={form.value} onChange={set('value')} placeholder="$10 or 20% off" maxLength={40} /></label>
             <label>Characters send it<select value={form.trigger} onChange={set('trigger')}>{Object.entries(TRIGGERS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>From relationship level<select value={form.minLevel} onChange={set('minLevel')}>{d.levels.map((l) => <option key={l.level} value={l.level}>{l.name}</option>)}</select></label>
             <label>People who can get it (0 = no limit)<input type="number" min="0" value={form.maxGrants} onChange={set('maxGrants')} /></label>
             <label>Last day to send it<input type="date" value={form.expiresAt} onChange={set('expiresAt')} /></label>
-            <label className="wide">Unique codes, one per line (each person gets their own; a gift card needs this)<textarea value={form.codes} onChange={set('codes')} placeholder={form.pool ? `${form.poolLeft} of ${form.pool} left. Paste more to add them.` : 'CODE-0001\nCODE-0002'} /></label>
+            <label className="wide">Unique codes, one per line (each person gets their own; a gift card needs this)<textarea required={form.kind === 'gift_card' && !form.pool} value={form.codes} onChange={set('codes')} placeholder={form.pool ? `${form.poolLeft} of ${form.pool} left. Paste more to add them.` : 'CODE-0001\nCODE-0002'} /></label>
             <label className="wide">Description and terms<textarea value={form.description} onChange={set('description')} maxLength={300} placeholder="Where it works and any conditions" /></label>
           </div>
           <div className="row">

@@ -38,15 +38,15 @@ function Onboarding({ interests, characters, onDone }) {
   const [adult, setAdult] = useState(false);
   const [aiOk, setAiOk] = useState(null);
   const [busy, setBusy] = useState(false);
-  const ready = name.trim() && (!isNative || (adult && aiOk !== null));
+  const ready = name.trim() && adult && aiOk !== null;
   const toggle = (i) => setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i]));
   const submit = async (e) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !ready) return;
     setBusy(true);
     setError('');
     try {
-      onDone((await api('/onboarding', { name, interests: picked, ...(isNative ? { aiOk } : {}) })).me);
+      onDone((await api('/onboarding', { name, interests: picked, aiOk })).me);
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -70,34 +70,23 @@ function Onboarding({ interests, characters, onDone }) {
             </button>
           ))}
         </div>
-        {isNative && (
-          <>
-            <fieldset className="consent">
-              <legend>Who writes the replies?</legend>
-              <p className="muted small">
-                The characters are fictional and their replies are written by software. With AI replies on, what you send them
-                (messages, pictures and voice messages) goes to our AI provider, OpenAI, to write each reply. Without it, they answer
-                from a script and cannot see pictures or hear voice messages. You can change this any time in Settings.
-              </p>
-              <div className="row">
-                <button type="button" className={`chip ${aiOk === true ? 'on' : ''}`} aria-pressed={aiOk === true} onClick={() => setAiOk(true)}>Allow AI replies</button>
-                <button type="button" className={`chip ${aiOk === false ? 'on' : ''}`} aria-pressed={aiOk === false} onClick={() => setAiOk(false)}>Scripted replies only</button>
-              </div>
-            </fieldset>
-            <label className="check">
-              <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
-              <span>I am 18 or older and agree to the <Legal path="/terms.html">terms</Legal> and <Legal path="/privacy.html">privacy policy</Legal>.</span>
-            </label>
-          </>
-        )}
+        <fieldset className="consent">
+          <legend>Who writes the replies?</legend>
+          <p className="muted small">
+            Characters are fictional. If you choose AI replies, we send your name and new messages, photos and recordings to OpenAI. You can also choose scripted replies. Change this in Settings at any time.
+          </p>
+          <div className="row">
+            <button type="button" className={`chip ${aiOk === true ? 'on' : ''}`} aria-pressed={aiOk === true} onClick={() => setAiOk(true)}>Allow AI replies</button>
+            <button type="button" className={`chip ${aiOk === false ? 'on' : ''}`} aria-pressed={aiOk === false} onClick={() => setAiOk(false)}>Scripted replies only</button>
+          </div>
+        </fieldset>
+        <label className="check">
+          <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
+          <span>I am 18 or older and agree to the <Legal path="/terms.html">terms</Legal> and <Legal path="/privacy.html">privacy policy</Legal>.</span>
+        </label>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="btn primary big" disabled={!ready || busy}>Let's go</button>
-        <p className="muted small hint">{ready ? 'Interests are optional.' : isNative && name.trim() ? 'Choose how replies are written and confirm you are 18 or older.' : 'Enter a name to continue. Interests are optional.'}</p>
-        {!isNative && (
-          <p className="muted small hint">
-            For adults. The characters are fictional and their replies are written by software. <Legal path="/privacy.html">Privacy</Legal> · <Legal path="/terms.html">Terms</Legal>
-          </p>
-        )}
+        <p className="muted small hint">{ready ? 'Interests are optional.' : name.trim() ? 'Choose how replies are written and confirm you are 18 or older.' : 'Enter a name to continue. Interests are optional.'}</p>
       </form>
     </main>
   );
@@ -439,8 +428,7 @@ function Settings({ me, onMe, notify, onClose }) {
       <section className="setting">
         <h3>AI replies</h3>
         <p className="muted small">
-          On: what you send the characters (messages, pictures and voice messages) goes to our AI provider, OpenAI, to write their replies.
-          Off: they answer from a script and cannot see pictures or hear voice messages.
+          With AI on, your name and new messages, photos and recordings go to OpenAI for replies. Turning it off starts scripted replies. If you turn it back on, we only send new messages.
         </p>
         <div className="row">
           <button className={`chip ${me.aiOk ? 'on' : ''}`} aria-pressed={!!me.aiOk} onClick={() => setAi(true)}>On</button>

@@ -25,7 +25,7 @@ async function client(ai = null) {
 const settle = () => new Promise((r) => setTimeout(r, 60));
 
 async function closeMatch(call, db, characterId) {
-  await call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  await call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
   const { match } = (await call('POST', '/api/swipe', { characterId, like: true })).body;
   await settle();
   db.prepare('UPDATE matches SET score = 70 WHERE id = ?').run(match.id);
@@ -77,7 +77,7 @@ test('model replies stop at the daily budget, then fall back to scripted lines',
   RULES.aiPerUserPerDay = 1;
   try {
     const call = session();
-    await call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+    await call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
     const { match } = (await call('POST', '/api/swipe', { characterId: 'juno', like: true })).body;
     await settle();
     await call('POST', `/api/chat/${match.id}/send`, { text: 'tell me about your week' });
@@ -98,7 +98,7 @@ test('a reply that throws falls back to the script and leaves the chat open', as
   const { session, close } = await client(ai);
   try {
     const call = session();
-    await call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+    await call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
     const { match } = (await call('POST', '/api/swipe', { characterId: 'juno', like: true })).body;
     await settle();
     await call('POST', `/api/chat/${match.id}/send`, { text: 'hello there' });
@@ -118,4 +118,31 @@ test('one network cannot start unlimited new players, and responses carry securi
     await session()('GET', '/api/me');
     assert.equal((await session()('GET', '/api/me')).status, 429);
   } finally { RULES.newUsersPerHour = before; close(); }
+});
+
+test('gift cards require a pool and cannot recycle a reserved code', async () => {
+  const { session, db, close } = await client();
+  try {
+    const admin = session();
+    await admin('POST', '/admin-api/login', { password: 'letmein' });
+    const offer = { kind: 'gift_card', title: 'Coffee', trigger: 'ask' };
+    const create = (fields) => admin('POST', '/admin-api/offers', { ...offer, ...fields });
+    assert.equal((await create({ code: 'SHARED' })).status, 400);
+    const first = await create({ codes: 'UNIQUE' });
+    assert.equal(first.status, 200);
+    assert.equal((await create({ codes: 'FRESH\nunique' })).status, 400);
+    assert.equal((await create({ kind: 'coupon', code: 'UNIQUE' })).status, 400);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM offers').get().n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM offer_codes').get().n, 1);
+
+    const call = session();
+    const m = await closeMatch(call, db, 'soren');
+    await call('POST', `/api/chat/${m.id}/send`, { text: 'gift card please' });
+    await settle();
+    assert.equal(db.prepare('SELECT code FROM offer_grants').get().code, 'UNIQUE');
+    await call('DELETE', '/api/me');
+    await admin('DELETE', '/admin-api/offers/' + first.body.offer.id);
+    assert.equal((await create({ codes: 'UNIQUE' })).status, 400);
+    assert.equal((await create({ kind: 'coupon', code: 'SHARED' })).status, 200);
+  } finally { close(); }
 });

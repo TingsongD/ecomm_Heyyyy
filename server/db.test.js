@@ -43,3 +43,27 @@ test('the busy lookups use an index', () => {
   assert.match(plan("SELECT COUNT(*) FROM ai_log WHERE user_id = 'a'"), /ai_log_user/);
   assert.match(plan("DELETE FROM media WHERE user_id = 'a'"), /media_user/);
 });
+
+test('a failed BEGIN leaves rollback protection intact on the next transaction', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'wl-lock-'));
+  const writer = openDb(join(dir, 'test.db'));
+  const other = openDb(join(dir, 'test.db'));
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    other.exec('PRAGMA busy_timeout = 5');
+    assert.throws(() => transact(other, () => assert.fail('unexpected write')), /locked|busy/i);
+    writer.exec('ROLLBACK');
+    assert.throws(() => transact(other, () => {
+      addUser(other, 'rolled-back', 'Ada', 0);
+      throw new Error('cancel');
+    }), /cancel/);
+    assert.equal(other.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0);
+  } finally {
+    writer.close();
+    other.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

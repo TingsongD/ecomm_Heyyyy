@@ -15,7 +15,7 @@ export async function api(path, body, method, { timeout = TIMEOUT } = {}) {
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout?.(timeout),
     });
-    // The apps keep the id the server gives a new person, and send it back on every call.
+    // Save new or rotated app credentials before making the next request.
     const token = res.headers.get('X-WL-Token');
     if (token) await saveToken(token);
     data = await res.json().catch((e) => { if (e.name === 'TimeoutError') throw e; return {}; });

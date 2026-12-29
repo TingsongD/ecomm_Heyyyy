@@ -13,7 +13,7 @@ npm run build && npm start   # production, serves dist/ on PORT (default 3000)
 
 Data is stored in SQLite at `DATA_DIR/wavelength.db` (default `./data`). Requires Node 22.13 or newer (`node:sqlite`). `GET /healthz` answers `{"ok":true}` for a host's health check.
 
-Replies are scripted per character by default. Set `OPENAI_API_KEY` to have a model write them instead. It also reads pictures the user sends, hears voice messages and answers them out loud, and lets characters that have a portrait send pictures of their own. Without a key, pictures can still be sent, and the character asks about them instead of describing them.
+Replies are scripted per character by default. Set `OPENAI_API_KEY` to enable model replies for players who opt in. It also reads pictures the user sends, hears voice messages and answers them out loud, and lets characters that have a portrait send pictures of their own. Without a key, pictures can still be sent, and the character asks about them instead of describing them.
 
 | Variable | Default | Used for |
 | --- | --- | --- |
@@ -27,6 +27,14 @@ The defaults replaced `gpt-4o-mini-tts`, `gpt-4o-mini`, `gpt-image-2` and `gpt-4
 
 Replies on their way are kept in the database, so a restart or a deploy loses none. `docker build` makes an image that keeps its data in `/data`.
 
+## Upgrading an existing installation
+
+1. Stop the old server and take a consistent SQLite backup of `DATA_DIR/wavelength.db` (use SQLite's `.backup` command). Treat the backup as sensitive. Test the upgrade on a copy first.
+2. Start one updated server against the database. It replaces player IDs and updates references on startup. Chats, wallets and grants are preserved. The first `GET /api/me` with a legacy credential returns a new session token. The old credential expires when the replacement is used, or after a year. Keep the old server offline. To roll back, restore both the backup and the previous build before accepting new traffic.
+3. Existing players start with scripted replies because the old default did not record explicit permission. They can opt in under Settings. Each opt-in starts a new AI history. Earlier messages and attachments stay in the chat.
+4. Check gift cards in the dashboard. The upgrade pauses cards without a unique code pool. Add fresh codes before reactivating them. Check previously shared gift cards with the issuer separately.
+5. Update the website and mobile apps. Message retries reuse a request ID and return the original receipt. Older clients without that ID do not get retry protection. Reopen dates already in progress to refresh the choices.
+
 ## Phone apps
 
 Android and iOS apps are built from the same code with Capacitor. See [docs/MOBILE.md](docs/MOBILE.md) for building, signing, push notifications, hosting and store review notes.
@@ -39,7 +47,7 @@ Behind a proxy (Render, Fly, Cloudflare), set `TRUST_PROXY` (for example `1`) so
 
 Model calls are capped per player and per day (`aiPerUserPerDay`, `aiPerDay` in the dashboard); past either, replies are scripted. One network can start at most `newUsersPerHour` new players an hour.
 
-Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once. An offer can use one shared code, or a pool of unique codes pasted one per line, so each person gets their own (use a pool for gift cards). The dashboard shows how many people got and copied each offer, and which code went to whom.
+Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once. Gift cards require a pool of unique codes pasted one per line. Coupons can use a pool or a shared code. Each pooled code can go to only one person across all offers. The dashboard shows how many people got and copied each offer, and which code went to whom.
 
 Gifting has two settings in the dashboard: the lowest relationship level at which characters send gifts (default Close, the level above Friends), and how many gifts each character may send one person in a calendar month (default 1).
 

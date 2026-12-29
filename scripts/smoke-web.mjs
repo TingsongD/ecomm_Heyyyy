@@ -57,6 +57,8 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     await look('1-welcome');
     await page.getByLabel("what's your name").fill('Ada');
     await page.getByRole('button', { name: 'music', exact: true }).click();
+    await page.getByRole('button', { name: 'Scripted replies only' }).click();
+    await page.getByRole('checkbox', { name: /18 or older/ }).check();
     await page.getByRole('button', { name: "Let's go" }).click();
 
     const like = page.getByRole('button', { name: /^Like / });

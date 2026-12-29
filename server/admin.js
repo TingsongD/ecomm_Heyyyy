@@ -16,7 +16,7 @@ const OFFER_KINDS = ['coupon', 'gift_card'];
 // "deal" alone is too common ("I can't deal with this"), so only asking for a deal counts.
 const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|(?:a|any|good|got) deals?)\b/i;
 // Pasted codes for an offer's pool: one per line or comma-separated.
-const parseCodes = (v) => [...new Set((typeof v === 'string' ? v : '').split(/[\n,]+/).map((x) => x.trim().slice(0, 60)).filter(Boolean))].slice(0, 5000);
+const parseCodes = (v) => [...new Set((typeof v === 'string' ? v : '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean))];
 export const asksOffer = (text) => ASKS_OFFER.test(text || '');
 
 const DEFAULT_CHARACTERS = Object.fromEntries(CHARACTERS.map((c) => [c.id, Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]]))]));
@@ -41,20 +41,24 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   if (setting('aiOff', false)) setAi(false);
 
   // --- offers the characters hand out ------------------------------------
+  // Preserve historical grants, but retire unpooled gift cards, including pending sends.
+  q(`UPDATE offers SET active = 0 WHERE kind = 'gift_card' AND active = 1
+     AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = offers.id)`).run();
+  const available = `p.user_id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM offer_grants g WHERE g.code = p.code COLLATE NOCASE)`;
   const offerView = (o) => ({
     id: o.id, kind: o.kind, title: o.title, code: o.code, value: o.value, description: o.description, trigger: o.trigger,
     minLevel: o.min_level, maxGrants: o.max_grants, expiresAt: o.expires_at, active: !!o.active,
     granted: q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(o.id).n,
     copied: q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ? AND copied_at IS NOT NULL').get(o.id).n,
-    // With a pool, each person gets their own code; without one, everyone gets the shared code.
+    // Only coupons can be shared. Previously issued codes stay reserved across offers.
     pool: q('SELECT COUNT(*) AS n FROM offer_codes WHERE offer_id = ?').get(o.id).n,
-    poolLeft: q('SELECT COUNT(*) AS n FROM offer_codes WHERE offer_id = ? AND user_id IS NULL').get(o.id).n,
+    poolLeft: q(`SELECT COUNT(*) AS n FROM offer_codes p WHERE p.offer_id = ? AND ${available}`).get(o.id).n,
   });
   const hasPool = (offerId) => !!q('SELECT 1 FROM offer_codes WHERE offer_id = ? LIMIT 1').get(offerId);
-  // One save for the whole list: 5,000 codes one by one would be 5,000 disk writes.
-  const addCodes = (offerId, codes) => transact(db, () => {
-    for (const c of codes) q('INSERT OR IGNORE INTO offer_codes (offer_id, code) VALUES (?, ?)').run(offerId, c);
-  });
+  // Pools are single-use across offers, even after deletion or an edit.
+  const inPool = (code) => q('SELECT 1 FROM offer_codes WHERE code = ? COLLATE NOCASE LIMIT 1').get(code);
+  const used = (code) => q('SELECT 1 FROM offer_grants WHERE code = ? COLLATE NOCASE LIMIT 1').get(code);
 
   // Each character sends one person at most giftsPerMonth gifts in a calendar month (UTC), and none below giftMinLevel.
   const monthStart = () => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
@@ -68,8 +72,9 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       AND (o.expires_at IS NULL OR o.expires_at > ?)
       AND NOT EXISTS (SELECT 1 FROM offer_grants g WHERE g.offer_id = o.id AND g.user_id = ?)
       AND (o.max_grants = 0 OR (SELECT COUNT(*) FROM offer_grants g WHERE g.offer_id = o.id) < o.max_grants)
-      AND (NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id)
-        OR EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id AND p.user_id IS NULL))
+      AND ((o.kind = 'coupon' AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id)
+        AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.code = o.code COLLATE NOCASE))
+        OR EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id AND ${available}))
       ORDER BY o.id`).all(level, trigger, Date.now(), userId);
     const o = rows[0];
     if (!o) return null;
@@ -82,21 +87,21 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   }
 
   /** Records the grant and returns the code this user gets; null when the offer ran out or this user already has it. */
-  function grantOffer(offerId, userId, matchId, characterId, level) {
+  function grantOffer(offerId, userId, matchId, characterId, level, expectedKind) {
     if (level < RULES.giftMinLevel || !mayGift(userId, characterId)) return null;
     const o = q('SELECT * FROM offers WHERE id = ?').get(offerId);
-    if (!o || !o.active || level < o.min_level || (o.expires_at && o.expires_at <= Date.now())) return null;
+    if (!o || o.kind !== expectedKind || !o.active || level < o.min_level || (o.expires_at && o.expires_at <= Date.now())) return null;
     if (o.max_grants && q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(offerId).n >= o.max_grants) return null;
     if (q('SELECT 1 FROM offer_grants WHERE offer_id = ? AND user_id = ?').get(offerId, userId)) return null;
     const at = Date.now();
     return transact(db, () => {
       let code = o.code;
-      if (hasPool(offerId)) {
-        const free = q('SELECT code FROM offer_codes WHERE offer_id = ? AND user_id IS NULL ORDER BY rowid LIMIT 1').get(offerId);
+      if (o.kind === 'gift_card' || hasPool(offerId)) {
+        const free = q(`SELECT p.code FROM offer_codes p WHERE p.offer_id = ? AND ${available} ORDER BY p.rowid LIMIT 1`).get(offerId);
         if (!free) return null;
         q('UPDATE offer_codes SET user_id = ?, at = ? WHERE offer_id = ? AND code = ?').run(userId, at, offerId, free.code);
         code = free.code;
-      }
+      } else if (!code || inPool(code)) return null;
       q('INSERT INTO offer_grants (offer_id, user_id, match_id, character_id, at, code) VALUES (?, ?, ?, ?, ?, ?)').run(offerId, userId, matchId, characterId, at, code);
       return code;
     });
@@ -178,7 +183,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   });
 
   // --- offers ------------------------------------------------------------
-  function readOffer(body, id = null) {
+  function readOffer(body) {
     const text = str;
     const o = {
       kind: OFFER_KINDS.includes(body.kind) ? body.kind : 'coupon',
@@ -189,32 +194,60 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       expires_at: body.expiresAt ? Number(body.expiresAt) || Date.parse(body.expiresAt) || null : null,
       active: body.active === false ? 0 : 1,
     };
-    // A pooled offer needs no shared code; the pool supplies one per person.
-    return o.title && (o.code || parseCodes(body.codes).length || (id != null && hasPool(id))) ? o : null;
+    return o;
   }
   app.get('/admin-api/offers', (req, res) => res.json({ offers: q('SELECT * FROM offers ORDER BY id DESC').all().map(offerView), levels: LEVELS }));
-  app.post('/admin-api/offers', (req, res) => {
-    const o = readOffer(req.body || {});
-    if (!o) return res.status(400).json({ error: 'An offer needs a title and a code.' });
-    const r = q(`INSERT INTO offers (kind, title, code, value, description, trigger, min_level, max_grants, expires_at, active, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active, Date.now());
-    addCodes(Number(r.lastInsertRowid), parseCodes(req.body?.codes));
-    res.json({ offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(Number(r.lastInsertRowid))) });
-  });
-  app.put('/admin-api/offers/:id', (req, res) => {
-    const o = readOffer(req.body || {}, Number(req.params.id));
-    if (!o) return res.status(400).json({ error: 'An offer needs a title and a code.' });
-    const r = q(`UPDATE offers SET kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, active = ?
-      WHERE id = ?`).run(o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active, Number(req.params.id));
-    if (!r.changes) return res.status(404).json({ error: 'No such offer.' });
-    // Codes are only added here; ones already given out stay with their owners.
-    addCodes(Number(req.params.id), parseCodes(req.body?.codes));
-    res.json({ offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(Number(req.params.id))) });
-  });
+  function saveOffer(req, res) {
+    const id = req.params.id == null ? null : Number(req.params.id);
+    const o = readOffer(req.body);
+    const codes = parseCodes(req.body.codes);
+    if (!o.title || codes.length > 5000 || codes.some((c) => c.length > 60) || str(req.body.code).length > 60) {
+      return res.status(400).json({ error: 'Provide a title and up to 5,000 codes, each at most 60 characters.' });
+    }
+    const result = transact(db, () => {
+      const existing = id == null ? null : q('SELECT * FROM offers WHERE id = ?').get(id);
+      if (id != null && !existing) return { error: 'No such offer.', status: 404 };
+      const pooled = codes.length || (existing && hasPool(id));
+      if (o.kind === 'gift_card' && (!pooled || o.code)) {
+        return { error: 'Gift cards require unique codes. Leave the shared code blank.' };
+      }
+      if (!pooled && !o.code) return { error: 'An offer needs a code.' };
+      if (o.code && inPool(o.code)) return { error: 'A shared code cannot also be a single-use code.' };
+      const additions = [];
+      const seen = new Set();
+      for (const code of codes) {
+        if (existing && q('SELECT 1 FROM offer_codes WHERE offer_id = ? AND code = ? COLLATE NOCASE').get(id, code)) continue;
+        const key = code.toLowerCase();
+        if (seen.has(key) || key === o.code.toLowerCase() || inPool(code) || used(code) ||
+            q("SELECT 1 FROM offers WHERE code = ? COLLATE NOCASE AND code != ''").get(code)) {
+          return { error: 'A code is already assigned, reserved or shared. Check the list and try again.' };
+        }
+        seen.add(key);
+        additions.push(code);
+      }
+      const fields = [o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active];
+      let offerId = id;
+      if (existing) {
+        q(`UPDATE offers SET kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, active = ?
+          WHERE id = ?`).run(...fields, id);
+      } else {
+        offerId = Number(q(`INSERT INTO offers (kind, title, code, value, description, trigger, min_level, max_grants, expires_at, active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...fields, Date.now()).lastInsertRowid);
+      }
+      for (const code of additions) q('INSERT INTO offer_codes (offer_id, code) VALUES (?, ?)').run(offerId, code);
+      return { offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(offerId)) };
+    });
+    if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    res.json(result);
+  }
+  app.post('/admin-api/offers', saveOffer);
+  app.put('/admin-api/offers/:id', saveOffer);
   app.delete('/admin-api/offers/:id', (req, res) => {
     // Codes already sent stay in those chats, and still count against the monthly gift limit.
-    q('DELETE FROM offers WHERE id = ?').run(Number(req.params.id));
-    q('DELETE FROM offer_codes WHERE offer_id = ? AND user_id IS NULL').run(Number(req.params.id));
+    transact(db, () => {
+      q('DELETE FROM offers WHERE id = ?').run(Number(req.params.id));
+      q('DELETE FROM offer_codes WHERE offer_id = ? AND user_id IS NULL').run(Number(req.params.id));
+    });
     res.json({ ok: true });
   });
   app.get('/admin-api/offers/:id/grants', (req, res) => {

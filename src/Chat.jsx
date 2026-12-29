@@ -1,4 +1,5 @@
 import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { isCrisis } from '../server/support.js';
 import { api, UPLOAD_TIMEOUT } from './api.js';
 import { hasMouse, useSeconds } from './hooks.js';
 import { useMedia, viewPicture } from './media.js';
@@ -15,7 +16,7 @@ function Postcard({ msg, cost, onUnlock }) {
     <figure className={`postcard ${locked ? 'locked' : ''}`}>
       <div className="postcard-art">{locked ? <div className="postcard-blank" /> : <Scene name={msg.meta.scene} />}</div>
       {locked ? (
-        <button className="btn primary unlock" onClick={onUnlock}><Icon.lock /> Unlock photo · {msg.meta.cost || cost} gems</button>
+        <button className="btn primary unlock" onClick={onUnlock}><Icon.lock /> Unlock photo · {msg.meta.cost ?? cost} gems</button>
       ) : (
         <figcaption>{msg.text}</figcaption>
       )}
@@ -105,7 +106,7 @@ const DATE_ART = {
 };
 const momentKind = (t) => (/ are now /.test(t) ? 'level' : /^You went on a date/.test(t) ? 'dated' : /stopped replying|cooled off/.test(t) ? 'cold' : '');
 
-function DateModal({ match, date, onChoose, onClose }) {
+function DateModal({ match, date, onChoose, onClose, choosing }) {
   const first = callName(match.character);
   return (
     <Dialog label={date.title} className="date-modal" onClose={onClose}>
@@ -131,7 +132,7 @@ function DateModal({ match, date, onChoose, onClose }) {
             <p className="scene-text">{date.scene.text}</p>
             <div className="date-choices">
               {date.scene.choices.map((c) => (
-                <button key={c.id} className="btn choice" onClick={() => onChoose(c.id)}>{c.text}</button>
+                <button key={c.id} className="btn choice" disabled={choosing} onClick={() => onChoose(c.id)}>{c.text}</button>
               ))}
             </div>
             <button className="link" onClick={onClose}>Pause and finish later</button>
@@ -230,6 +231,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const [busy, setBusy] = useState(false);
   const [delta, setDelta] = useState(null);
   const [date, setDate] = useState(null);
+  const [choosing, setChoosing] = useState(false);
   const [reporting, setReporting] = useState(false);
   const panel = sub === 'profile';
   const setPanel = (open) => onSub(open ? 'profile' : null);
@@ -320,8 +322,12 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (el.scrollTop < 300) loadOlder();
   };
 
+  // Persist only the pending text/choice, like the draft. Media retries keep
+  // their id in memory so images and audio never fill browser storage.
+  const mediaRetry = useRef({});
+  const sending = useRef(false);
   const send = async (payload) => {
-    if (busy) {
+    if (busy || sending.current) {
       if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
       return;
     }
@@ -335,13 +341,28 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
       if (payload.text && queued == null) { setQueued(payload.text); setText(''); }
       return;
     }
+    const { text: body, choiceId, image: picture, voice } = payload;
+    const media = picture || voice;
+    const key = `wl-pending-${match.id}-${choiceId == null ? 'text' : 'choice'}`;
+    const signature = JSON.stringify([body, choiceId, choiceId == null ? null : newest?.id]);
+    const previous = media ? mediaRetry.current : JSON.parse(sessionStorage.getItem(key) || '{}');
+    const requestId = previous.signature === signature && previous.media === media
+      ? previous.requestId : Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+    const pending = { signature, requestId, media };
+    if (media) mediaRetry.current = pending;
+    else sessionStorage.setItem(key, JSON.stringify(pending));
+    sending.current = true;
     setBusy(true);
     try {
-      const d = await api(`/chat/${match.id}/send`, { text: payload.text, choiceId: payload.choiceId, image: payload.image, voice: payload.voice }, 'POST', payload.image || payload.voice ? { timeout: UPLOAD_TIMEOUT } : {});
-      setMessages((ms) => [...ms.map((m) => (m.meta.choices ? { ...m, meta: {} } : m)), d.message]);
+      const d = await api(`/chat/${match.id}/send`, { text: body, choiceId, image: picture, voice, requestId }, 'POST', media ? { timeout: UPLOAD_TIMEOUT } : {});
+      if (!d.message?.id || !d.wallet) throw Object.assign(new Error('No receipt yet. Please try again.'), { offline: true });
+      if (media) mediaRetry.current = {};
+      else if (openChat.current === match.id) sessionStorage.removeItem(key);
+      if (d.replayed) load();
+      else setMessages((ms) => addMessages(ms.map((m) => (m.meta.choices && m.id < d.message.id ? { ...m, meta: {} } : m)), [d.message]));
       onWallet(d.wallet);
       if (payload.queued) setQueued(null);
-      else if (!payload.voice && (payload.image || payload.text === text)) setText('');
+      else if (payload.image || payload.text != null) setText((current) => current === text ? '' : current);
       if (payload.image) setImage(null);
       if (payload.voice) setUnsent(null);
     } catch (e) {
@@ -362,14 +383,15 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
         notify(e.message);
       }
     }
+    sending.current = false;
     setBusy(false);
     // On a phone, tapping an answer or sending a picture should not open the keyboard.
     if (hasMouse()) boxRef.current?.focus();
   };
 
   const submit = () => {
-    if (queued != null || (!text.trim() && !image)) return;
-    send(image ? { text: text.trim(), image } : { text });
+    if (queued != null || (!text.trim() && (!image || support)) || (noEnergy && !support)) return;
+    send(image && !support ? { text: text.trim(), image } : { text });
   };
 
   useEffect(() => {
@@ -391,7 +413,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     })
     .catch((e) => notify(e.message)), [setMessages, onWallet, notify]);
 
-  const startDate = (idx) => api(`/date/${match.id}/start`, { idx })
+  const startDate = (idx) => api(`/date/${match.id}/start`, { idx, completed: dates[idx]?.completed })
     .then((d) => {
       setDate(d.date); onWallet(d.wallet); onSub('date');
       onMatch({ ...match, dates: dates.map((x) => ({ ...x, active: x.idx === d.date.idx })) });
@@ -413,9 +435,20 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [panel]);
-  const chooseDate = (choiceId) => api(`/date/${match.id}/choose`, { choiceId })
-    .then((d) => { setDate(d.date); add(d.messages); onMatch({ ...d.match, unread: 0 }); onWallet(d.wallet); })
-    .catch((e) => notify(e.message));
+  const chooseDate = async (choiceId) => {
+    if (choosing) return;
+    setChoosing(true);
+    try {
+      const d = await api(`/date/${match.id}/choose`, { choiceId });
+      setDate(d.date);
+      add(d.messages);
+      onMatch({ ...d.match, unread: 0 });
+      onWallet(d.wallet);
+    } catch (e) {
+      if (e.status === 409) { closeDate(); load(); }
+      notify(e.message);
+    } finally { setChoosing(false); }
+  };
   const rekindle = () => api(`/chat/${match.id}/rekindle`, {})
     .then((d) => { add([d.message]); onMatch(d.match); onWallet(d.wallet); })
     .catch((e) => notify(e.message));
@@ -425,6 +458,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const lvl = match.level;
   const span = lvl.next ? lvl.next.min - lvl.min : 1;
   const pct = lvl.next ? Math.round(((match.score - lvl.min) / span) * 100) : 100;
+  const urgent = isCrisis(text) || isCrisis(queued);
+  const support = urgent || match.caring;
   const noEnergy = wallet.energy < 1;
 
   return (
@@ -474,7 +509,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                 ))}
               </div>
             )}
-            {noEnergy && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
+            {urgent && <p role="alert" className="muted small">If you might hurt yourself, call or text 988 in the US or Canada, or contact local emergency services. You can send this message for free.</p>}
+            {noEnergy && !support && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
             {image && (
               <div className="attached">
                 <img src={image} alt="Picture to send" />
@@ -498,15 +534,14 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             ) : (
               <div className="composer-row">
                 <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; if (hasMouse()) boxRef.current?.focus(); }} />
-                <button type="button" className="btn attach" disabled={noEnergy} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
-                <button type="button" className="btn attach" disabled={noEnergy || busy || !!image || queued != null} aria-label="Record a voice message" title="Record a voice message" onClick={startVoice}><Icon.mic /></button>
+                <button type="button" className="btn attach" disabled={noEnergy || support} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
+                <button type="button" className="btn attach" disabled={support || noEnergy || busy || !!image || queued != null} aria-label="Record a voice message" title="Record a voice message" onClick={startVoice}><Icon.mic /></button>
                 <textarea
                   ref={boxRef}
                   rows={1}
                   value={text}
                   maxLength={500}
-                  placeholder={noEnergy ? 'Out of energy' : image ? 'Add a message' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
-                  disabled={noEnergy}
+                  placeholder={support ? 'Write a message' : noEnergy ? 'You can still ask for crisis support' : image ? 'Add a message' : choices ? 'Pick a reply above, or write your own' : `Message ${first}`}
                   onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
@@ -519,7 +554,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                   enterKeyHint="send"
                   autoFocus={hasMouse()}
                 />
-                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && !image) || busy || queued != null || noEnergy} aria-label="Send"><Icon.send /></button>
+                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && (!image || support)) || busy || queued != null || (noEnergy && !support)} aria-label="Send"><Icon.send /></button>
             </div>
             )}
           </form>
@@ -548,8 +583,8 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
           <details className="how">
             <summary>How this grows</summary>
             <ul>
-              <li>Each message earns 1 point; talking about what {first} cares about earns 3.</li>
-              <li>Repeating yourself earns nothing, and length doesn’t count.</li>
+              <li>A new message usually earns 1 point. Talking about what {first} cares about can earn 3.</li>
+              <li>Repeated messages and crisis support conversations earn no points.</li>
               <li>Answers to {first}’s questions earn up to 4. Unkind messages lose 4.</li>
               <li>A first date adds its choices plus {rules.dateBonus}.</li>
               <li>Every new level pays {rules.levelUpGems} gems.</li>
@@ -558,7 +593,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
           </details>
         </section>
 
-        {dates.map((dt) => (
+        {!match.caring && dates.map((dt) => (
           <section className="date-card" key={dt.idx}>
             <p className="eyebrow">{dt.idx ? 'Second date' : 'Date'}</p>
             <h3>{dt.title}</h3>
@@ -585,7 +620,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
         <div className="chips">{(c.interests || []).map((i) => <span key={i} className="chip static">{i}</span>)}</div>
       </aside>
 
-      {date && <DateModal match={match} date={date} onChoose={chooseDate} onClose={closeDate} />}
+      {date && <DateModal match={match} date={date} choosing={choosing} onChoose={chooseDate} onClose={closeDate} />}
       {reporting && <ReportDialog name={first} messages={messages} notify={notify} onClose={() => setReporting(false)} />}
     </main>
   );

@@ -9,17 +9,17 @@ characters' portraits from it, so new portraits need no app update and do not ma
 
 | Area | Website | Apps |
 | --- | --- | --- |
-| Sign-in | `wl_uid` cookie | Same id sent as `Authorization: Bearer`, kept in app storage. New ids come back in the `X-WL-Token` header. |
+| Sign-in | HttpOnly `wl_uid` session cookie | Session token in app storage, sent as `Authorization: Bearer`. Save replacements from `X-WL-Token`. Player IDs are separate from these tokens. |
 | Live updates | `EventSource`, closed a minute after the tab is hidden | A streamed `fetch` with the bearer header (`src/events.js`), closed in the background. Both reconnect by themselves and fetch what they missed. |
 | Pictures and voice | Loaded by URL | Fetched with the header and shown as blob URLs (`src/media.js`), full-screen viewer on tap. |
 | Notifications | None | Push through APNs (iOS) and Firebase Cloud Messaging (Android), only when the app is closed. |
-| First run | Name and interests, with a line that says who writes the replies | Also asks for 18+ confirmation and whether replies may be written by AI (sent to OpenAI). |
+| First run | Name, interests, 18+ confirmation and a choice between scripted replies and sharing new messages with OpenAI | Same as the website. |
 | Settings | Same | AI replies on or off, privacy policy, terms, delete my data. |
 | Reporting | Same | Flag button in each chat to report a character reply. Reports show under Reports in the dashboard. |
 | Back button | Browser | Android back closes the picture, dialog or menu on top, then goes back, then leaves the app. |
 | Status bar and keyboard | - | Capacitor's built-in SystemBars, set in `capacitor.config.ts`. Screens pad themselves with the safe-area insets. |
 
-The server changes live in `server/mobile.js` (CORS, bearer tokens, reports, settings, account
+The server uses `server/sessions.js` for sign-in and credential migration. See the [upgrade steps](../README.md#upgrading-an-existing-installation) before deploying. App-specific routes live in `server/mobile.js` (CORS, bearer tokens, reports, settings, account
 deletion, push tokens) and `server/push.js` (APNs and FCM senders with no extra packages).
 `server/mobile.test.js` covers them.
 
@@ -69,6 +69,8 @@ App icons and the iOS launch picture are made from `public/icon.svg`:
 - **ios**: simulator build with Xcode 27, runs it on an iPhone simulator, saves a screenshot.
 
 The repository is private, so macOS minutes count ten times.
+
+Set `API_BASE` to your deployed HTTPS server before requesting a signed build. The local development address is for testing only.
 
 Run it by hand with **release** ticked to get a signed Play Store AAB and an App Store IPA, and
 **upload_testflight** to send the IPA to TestFlight. Those need these repository secrets:
