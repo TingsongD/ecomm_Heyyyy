@@ -3,6 +3,8 @@ const CRISIS = /\b(kill(ing)? myself|suicid(e|al)|end(ing)? my (own )?life|end i
 // Supplement direct threats with expressions of hopelessness and a wish to
 // die. See https://www.nimh.nih.gov/health/publications/warning-signs-of-suicide
 const DISTRESS = [
+  /\bi (?:want to|wanna|plan to|might|need to|am going to) (?:disappear forever|end it(?=[.!?,]|$| tonight| now))\b/,
+  /\bi(?:'m| am) (?:too tired to (?:go on|keep living)|a burden to (?:everyone|my family))\b|\bi feel like a burden to (?:everyone|everybody|my family)\b/,
   /\b(?:wish|hope) (?:that )?i (?:was|were|would be|could be) (?:already )?dead\b/,
   /\b(?:wish|hope) (?:that )?i (?:could |would |might )?(?:die|never wake up|not wake up|(?:wouldn't|didn't|don't|won't) wake up)\b/,
   /\bi wish i (?:(?:had )?never (?:existed|been born)|wasn't born)\b/,
@@ -18,6 +20,7 @@ export function isCrisis(text) {
   // Remove just the harmless reference, so a second clause still counts.
   const line = String(text || '').toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim()
     .replace(/\bsuicide (?:squad|boys)\b/g, ' ')
+    .replace(/\bdie (?:laughing|of laughter|from laughing)\b/g, ' ')
     .replace(/\b(?:phone|battery|laptop|tablet|computer|car|plant|charger|watch|headphones|controller)(?:'s| is| are)? (?:about to|going to|gonna|ready to|might|will) die\b/g, ' ')
     .replace(/\b(?:really|just|actually|seriously) /g, '');
   return CRISIS.test(line) || DISTRESS.some((pattern) => pattern.test(line));

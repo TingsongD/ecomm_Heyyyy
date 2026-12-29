@@ -14,11 +14,13 @@ const CHARACTER_FIELDS = ['role', 'tagline', 'bio'];
 export const OFFER_TRIGGERS = ['level_up', 'date', 'ask', 'chat', 'any'];
 const DAY = 86400000;
 const OFFER_KINDS = ['coupon', 'gift_card'];
-// "deal" alone is too common ("I can't deal with this"), so only asking for a deal counts.
-const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|(?:got|(?:do you |you )?have|can i (?:get|have)|show me|give me|looking for|are there) (?:(?:a|any|some) )?(?:good )?deals?|any (?:good )?deals?(?=\s*(?:\?|for me\b|$)))\b/i;
+const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?)\b/i;
+// Agreements and shopping anecdotes often contain "have a deal" or "got a deal".
+// Require request language or a short request at the start of a sentence.
+const DEAL_REQUEST = /(?:\b(?:do you have|have you got|can i (?:get|have)|show me|give me|looking for|are there)\s+|(?:^|[.!?,])\s*(?:(?:hey|please)\s+)?(?:(?:got|have)\s+|(?=any\b)))(?:(?:a|any|some)\s+)?(?:good\s+)?deals?\b/i;
 // Pasted codes for an offer's pool: one per line or comma-separated.
 const parseCodes = (v) => [...new Set((typeof v === 'string' ? v : '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean))];
-export const asksOffer = (text) => ASKS_OFFER.test(text || '');
+export const asksOffer = (text) => ASKS_OFFER.test(text || '') || DEAL_REQUEST.test(text || '');
 
 const DEFAULT_CHARACTERS = Object.fromEntries(CHARACTERS.map((c) => [c.id, Object.fromEntries(CHARACTER_FIELDS.map((f) => [f, c[f]]))]));
 

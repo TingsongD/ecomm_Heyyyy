@@ -40,7 +40,10 @@ test('asking for a deal counts, but "deal with" does not', () => {
   assert.ok(asksOffer('do you have a coupon'));
   assert.ok(asksOffer('do you have a good deal?'));
   assert.ok(!asksOffer("it's a deal"));
-  assert.ok(!asksOffer('that was a good deal'));
+  for (const text of ['that was a good deal', 'We have a deal', 'You have a deal!', 'Do we have a deal?',
+    'I got a deal on tickets', 'we got a good deal today']) assert.ok(!asksOffer(text), text);
+  for (const text of ['any deals for cake?', 'Got a deal?', 'Have you got a good deal for me?',
+    'Can I get a deal?', 'Hey, do you have any deals?']) assert.ok(asksOffer(text), text);
   assert.ok(!asksOffer("I can't deal with this week"));
 });
 

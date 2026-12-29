@@ -44,11 +44,12 @@ test('support recognizes distress without treating devices or film titles as a c
     'there’s nothing left to live for', 'I want to take my own life', 'I hope I never wake up',
     'I don’t want to wake up', 'Everyone would be better off without me', 'no point in living',
     'I wish I had never been born', 'I just want to die', 'I am going to hurt myself',
+    'I might end it tonight', 'I want to disappear forever', "I'm too tired to go on", 'I feel like a burden to everyone',
     'I can’t go on', 'I watched Suicide Squad and I want to die', 'my phone is going to die but I feel suicidal']) {
     assert.ok(isCrisis(text), text);
   }
   for (const text of ['my phone is going to die', 'battery is about to die', 'I just watched Suicide Squad',
-    'I’m going to die of laughter', 'my laptop is going to die', "I can't go on a date", "I don't want to wake up early", 'take my life savings']) assert.ok(!isCrisis(text), text);
+    'I could die laughing', 'I want to end it with my boyfriend', 'I’m going to die of laughter', 'my laptop is going to die', "I can't go on a date", "I don't want to wake up early", 'take my life savings']) assert.ok(!isCrisis(text), text);
 });
 
 test('age holds target present disclosures', () => {
