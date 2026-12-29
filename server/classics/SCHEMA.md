@@ -93,7 +93,7 @@ Close (4), Inseparable (4). Each level is warmer and more personal than the one 
 | appearance | one line in the repo's style: "a man of about 28 with ..." (hair, skin, face, clothes of the era) |
 | portraitScenes | exactly 2 scene phrases for photos 2 and 3, like the repo's |
 | voice | one of: alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse, marin, cedar |
-| ttsInstructions | 1 to 3 sentences for gpt-4o-mini-tts: accent, pace, pitch, warmth |
+| ttsInstructions | 1 to 3 sentences on accent, pace, pitch and warmth for `gpt-realtime-2.1-mini` |
 
 ## `sheet` (the deep sheet; not used by the current code, ready for an AI persona prompt)
 

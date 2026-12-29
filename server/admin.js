@@ -12,9 +12,10 @@ const EDITABLE = {
 };
 const CHARACTER_FIELDS = ['role', 'tagline', 'bio'];
 export const OFFER_TRIGGERS = ['level_up', 'date', 'ask', 'chat', 'any'];
+const DAY = 86400000;
 const OFFER_KINDS = ['coupon', 'gift_card'];
 // "deal" alone is too common ("I can't deal with this"), so only asking for a deal counts.
-const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|(?:a|any|good|got) deals?)\b/i;
+const ASKS_OFFER = /\b(coupons?|gift ?cards?|vouchers?|discounts?|promo(?: ?codes?)?|(?:got|(?:do you |you )?have|can i (?:get|have)|show me|give me|looking for|are there) (?:(?:a|any|some) )?(?:good )?deals?|any (?:good )?deals?(?=\s*(?:\?|for me\b|$)))\b/i;
 // Pasted codes for an offer's pool: one per line or comma-separated.
 const parseCodes = (v) => [...new Set((typeof v === 'string' ? v : '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean))];
 export const asksOffer = (text) => ASKS_OFFER.test(text || '');
@@ -31,7 +32,10 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   const save = (key, value) => q('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
 
   // Saved settings apply from start-up.
-  const applyRules = () => { Object.assign(RULES, defaults, setting('rules', {})); };
+  const applyRules = () => {
+    Object.assign(RULES, defaults, setting('rules', {}));
+    RULES.giftMinLevel = Math.min(RULES.giftMinLevel, LEVELS.length - 1);
+  };
   const applyCharacters = () => {
     const saved = setting('characters', {});
     for (const c of CHARACTERS) Object.assign(c, DEFAULT_CHARACTERS[c.id], saved[c.id]?.fields, { hidden: !!saved[c.id]?.hidden });
@@ -69,7 +73,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     SELECT 1 FROM offer_grants g WHERE g.code = p.code COLLATE NOCASE)`;
   const offerView = (o) => ({
     id: o.id, kind: o.kind, title: o.title, code: o.code, value: o.value, description: o.description, trigger: o.trigger,
-    minLevel: o.min_level, maxGrants: o.max_grants, expiresAt: o.expires_at, active: !!o.active,
+    minLevel: Math.max(o.min_level, RULES.giftMinLevel), maxGrants: o.max_grants, expiresAt: o.expires_at, redeemBy: o.redeem_by, active: !!o.active,
     granted: q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(o.id).n,
     copied: q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ? AND copied_at IS NOT NULL').get(o.id).n,
     // Only coupons can be shared. Previously issued codes stay reserved across offers.
@@ -86,28 +90,40 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   const mayGift = (userId, characterId) =>
     q('SELECT COUNT(*) AS n FROM offer_grants WHERE user_id = ? AND character_id = ? AND at >= ?').get(userId, characterId, monthStart()).n < RULES.giftsPerMonth;
 
+  // Bind each pending gift to the initiating request. Only a keyed digest
+  // is kept while the offer is pending and for the rolling network limit.
+  const giftKey = setting('giftKey', null) || crypto.randomBytes(32).toString('hex');
+  if (!setting('giftKey', null)) save('giftKey', giftKey);
+  const giftNetwork = (address) => address ? crypto.createHmac('sha256', giftKey).update(address).digest('hex') : null;
+
   // Run the same checks at selection and inside the delivery transaction.
-  function eligible(userId, characterId, level, trigger, offerId = null) {
+  function eligible(userId, characterId, level, trigger, network, offerId = null) {
     if (level < RULES.giftMinLevel || !mayGift(userId, characterId)) return null;
+    const now = Date.now();
+    const yesterday = now - DAY;
+    const cardAllowed = network && q(`SELECT 1 FROM users WHERE id=? AND created_at<=? AND age_hold=0
+      AND NOT EXISTS (SELECT 1 FROM gift_networks WHERE digest=? AND at>?)`).get(userId, yesterday, network, yesterday);
     return q(`SELECT o.* FROM offers o WHERE o.active = 1 AND o.min_level <= ? AND (o.trigger = ? OR o.trigger = 'any')
       AND (? IS NULL OR o.id = ?)
       AND (o.expires_at IS NULL OR o.expires_at > ?)
+      AND (o.redeem_by IS NULL OR o.redeem_by >= ?)
+      AND (o.kind = 'coupon' OR ? = 1)
       AND NOT EXISTS (SELECT 1 FROM offer_grants g WHERE g.offer_id = o.id AND g.user_id = ?)
       AND (o.max_grants = 0 OR (SELECT COUNT(*) FROM offer_grants g WHERE g.offer_id = o.id) < o.max_grants)
       AND ((o.kind = 'coupon' AND o.code != '' AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id)
         AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.code = o.code COLLATE NOCASE)
         AND NOT EXISTS (SELECT 1 FROM reserved_gifts r WHERE r.code = o.code))
         OR EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id AND ${available}))
-      ORDER BY o.id LIMIT 1`).get(level, trigger, offerId, offerId, Date.now(), userId);
+      ORDER BY o.id LIMIT 1`).get(level, trigger, offerId, offerId, now, new Date(now).toISOString().slice(0, 10), Number(!!cardAllowed), userId);
   }
 
-  function pickOffer(userId, characterId, level, trigger) {
-    const o = eligible(userId, characterId, level, trigger);
+  function pickOffer(userId, characterId, level, trigger, network) {
+    const o = eligible(userId, characterId, level, trigger, network);
     if (!o) return null;
     return {
       kind: 'offer',
       text: o.kind === 'gift_card' ? 'I got you a little something.' : 'Here, I saved you a code.',
-      meta: { offerId: o.id, revision: o.revision, trigger },
+      meta: { offerId: o.id, revision: o.revision, trigger, network: o.kind === 'gift_card' ? network : null },
     };
   }
 
@@ -115,7 +131,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     const { offerId, trigger, revision } = selection;
     if (!trigger || !revision) return null;
     return transact(db, () => {
-      const o = eligible(userId, characterId, level, trigger, offerId);
+      const o = eligible(userId, characterId, level, trigger, selection.network, offerId);
       if (!o || o.revision !== revision) return null;
       const at = Date.now();
       let code = o.code;
@@ -125,8 +141,11 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
         code = free.code;
         q('UPDATE offer_codes SET user_id = ?, at = ? WHERE offer_id = ? AND code = ?').run(userId, at, offerId, code);
       }
-      const details = { offerId, kind: o.kind, title: o.title, value: o.value, description: o.description, expiresAt: o.expires_at };
-      if (o.kind === 'gift_card') q('INSERT INTO reserved_gifts VALUES (?)').run(code);
+      const details = { offerId, kind: o.kind, title: o.title, value: o.value, description: o.description, redeemBy: o.redeem_by };
+      if (o.kind === 'gift_card') {
+        q('INSERT INTO reserved_gifts VALUES (?)').run(code);
+        q('INSERT OR REPLACE INTO gift_networks(digest, at) VALUES (?, ?)').run(selection.network, at);
+      }
       q('INSERT INTO offer_grants (offer_id, user_id, match_id, character_id, at, code, details) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(offerId, userId, matchId, characterId, at, code, JSON.stringify(details));
       return { ...details, code };
@@ -215,17 +234,22 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       kind: OFFER_KINDS.includes(body.kind) ? body.kind : 'coupon',
       title: text(body.title, 80), code: text(body.code, 60), value: text(body.value, 40), description: text(body.description, 300),
       trigger: OFFER_TRIGGERS.includes(body.trigger) ? body.trigger : 'any',
-      min_level: Math.max(0, Math.min(LEVELS.length - 1, Math.floor(Number(body.minLevel)) || 0)),
+      min_level: Math.max(RULES.giftMinLevel, Math.min(LEVELS.length - 1, Math.floor(Number(body.minLevel)) || 0)),
       max_grants: Math.max(0, Math.floor(Number(body.maxGrants)) || 0),
+      redeem_by: body.redeemBy || null,
       expires_at: body.expiresAt ? Number(body.expiresAt) || Date.parse(body.expiresAt) || null : null,
       active: body.active === false ? 0 : 1,
     };
     return o;
   }
-  app.get('/admin-api/offers', (req, res) => res.json({ offers: q('SELECT * FROM offers ORDER BY id DESC').all().map(offerView), levels: LEVELS }));
+  app.get('/admin-api/offers', (req, res) => res.json({ offers: q('SELECT * FROM offers ORDER BY id DESC').all().map(offerView), levels: LEVELS.filter((l) => l.level >= RULES.giftMinLevel) }));
   function saveOffer(req, res) {
     const id = req.params.id == null ? null : Number(req.params.id);
     const o = readOffer(req.body);
+    if (o.redeem_by && (typeof o.redeem_by !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.redeem_by) ||
+        !Number.isFinite(Date.parse(o.redeem_by)) || new Date(o.redeem_by).toISOString().slice(0, 10) !== o.redeem_by)) {
+      return res.status(400).json({ error: 'Enter a valid redemption date.' });
+    }
     const codes = parseCodes(req.body.codes);
     if (!o.title || codes.length > 5000 || codes.some((c) => c.length > 60) || str(req.body.code).length > 60) {
       return res.status(400).json({ error: 'Provide a title and up to 5,000 codes, each at most 60 characters.' });
@@ -251,14 +275,14 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
         seen.add(key);
         additions.push(code);
       }
-      const fields = [o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active];
+      const fields = [o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.redeem_by, o.active];
       let offerId = id;
       if (existing) {
-        q(`UPDATE offers SET revision = revision + 1, kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, active = ?
+        q(`UPDATE offers SET revision = revision + 1, kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, redeem_by = ?, active = ?
           WHERE id = ?`).run(...fields, id);
       } else {
-        offerId = Number(q(`INSERT INTO offers (kind, title, code, value, description, trigger, min_level, max_grants, expires_at, active, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...fields, Date.now()).lastInsertRowid);
+        offerId = Number(q(`INSERT INTO offers (kind, title, code, value, description, trigger, min_level, max_grants, expires_at, redeem_by, active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...fields, Date.now()).lastInsertRowid);
       }
       for (const code of additions) q('INSERT INTO offer_codes (offer_id, code) VALUES (?, ?)').run(offerId, code);
       return { offer: offerView(q('SELECT * FROM offers WHERE id = ?').get(offerId)) };
@@ -277,17 +301,30 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     res.json({ ok: true });
   });
   app.get('/admin-api/offers/:id/grants', (req, res) => {
-    res.json({ grants: q(`SELECT g.at, g.code, g.copied_at AS copiedAt, u.name, x.character_id AS characterId FROM offer_grants g LEFT JOIN users u ON u.id = g.user_id
+    res.json({ grants: q(`SELECT g.at, g.code, g.copied_at AS copiedAt, u.name, COALESCE(g.character_id, x.character_id) AS characterId FROM offer_grants g LEFT JOIN users u ON u.id = g.user_id
       LEFT JOIN matches x ON x.id = g.match_id WHERE g.offer_id = ? ORDER BY g.at DESC LIMIT 200`).all(Number(req.params.id)) });
   });
 
   // --- users -------------------------------------------------------------
   app.get('/admin-api/users', (req, res) => {
-    res.json({ users: q(`SELECT u.id, u.name, u.gems, u.energy, u.created_at AS createdAt,
+    const search = str(req.query.q, 80).toLowerCase();
+    const where = "u.name IS NOT NULL AND (?='' OR u.id=? OR instr(lower(u.name), ?) > 0)";
+    const args = [search, search, search];
+    const size = 50;
+    const total = q(`SELECT count(*) n FROM users u WHERE ${where}`).get(...args).n;
+    const pages = Math.max(1, Math.ceil(total / size));
+    const page = Math.min(pages, Math.max(1, Math.floor(Number(req.query.page)) || 1));
+    res.json({ total, page, pages, users: q(`SELECT u.id, u.name, u.age_hold AS ageHold, u.gems, u.energy, u.created_at AS createdAt,
       (SELECT COUNT(*) FROM matches m WHERE m.user_id = u.id) AS matches,
       (SELECT COUNT(*) FROM messages g JOIN matches m ON m.id = g.match_id WHERE m.user_id = u.id AND g.sender = 'user') AS sent,
       (SELECT COUNT(*) FROM offer_grants o WHERE o.user_id = u.id) AS offers
-      FROM users u WHERE u.name IS NOT NULL ORDER BY u.created_at DESC LIMIT 500`).all() });
+      FROM users u WHERE ${where} ORDER BY u.created_at DESC, u.id LIMIT ? OFFSET ?`).all(...args, size, (page - 1) * size) });
+  });
+  app.post('/admin-api/users/:id/confirm-adult', (req, res) => {
+    if (req.body.verified !== true) return res.status(400).json({ error: 'Verify adult status first.' });
+    const result = q('UPDATE users SET age_hold=0, ai_epoch=ai_epoch+1 WHERE id=? AND age_hold=1').run(req.params.id);
+    if (!result.changes) return res.status(409).json({ error: 'No active age hold.' });
+    res.json({ ok: true });
   });
   app.post('/admin-api/users/:id/grant', (req, res) => {
     const gems = Math.max(-100000, Math.min(100000, Math.floor(Number(req.body?.gems)) || 0));
@@ -332,6 +369,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       if (req.body?.rules?.[k] == null) continue;
       const v = Math.floor(Number(req.body.rules[k]));
       if (!Number.isFinite(v) || v < min || v > 1e9) return res.status(400).json({ error: `${k} must be a whole number of at least ${min}.` });
+      if (k === 'giftMinLevel' && v >= LEVELS.length) return res.status(400).json({ error: 'Choose an existing relationship level.' });
       if (v === defaults[k]) delete rules[k]; else rules[k] = v;
     }
     save('rules', rules);
@@ -340,5 +378,5 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
     res.json(settingsView());
   });
 
-  return { pickOffer, grantOffer, markCopied };
+  return { pickOffer, grantOffer, markCopied, giftNetwork };
 }

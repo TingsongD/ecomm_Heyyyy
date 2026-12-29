@@ -112,6 +112,10 @@ export function openDb(file) {
     `);
     if (!has('pending_replies', 'paid')) db.exec('ALTER TABLE pending_replies ADD COLUMN paid INTEGER NOT NULL DEFAULT 0');
     if (!has('offer_grants', 'details')) db.exec('ALTER TABLE offer_grants ADD COLUMN details TEXT');
+    if (!has('users', 'age_hold')) db.exec('ALTER TABLE users ADD COLUMN age_hold INTEGER NOT NULL DEFAULT 0');
+    if (!has('offers', 'redeem_by')) db.exec('ALTER TABLE offers ADD COLUMN redeem_by TEXT');
+    db.exec(`CREATE TABLE IF NOT EXISTS gift_networks (digest TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS gift_network_time ON gift_networks(at);`);
     if (!has('offers', 'revision')) db.exec('ALTER TABLE offers ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
     db.exec(`CREATE TABLE IF NOT EXISTS reserved_gifts (
         code TEXT PRIMARY KEY COLLATE NOCASE

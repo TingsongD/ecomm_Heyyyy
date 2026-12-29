@@ -276,6 +276,9 @@ export default function App() {
     // Whatever arrived while there was no connection is fetched as soon as there is one again.
     es.addEventListener('open', catchUp);
     es.addEventListener('settings', refreshMe);
+    es.addEventListener('ping', ({ data }) => {
+      if (data && data !== '1') api('/events/ack', { token: data }).catch(() => {});
+    });
     es.addEventListener('typing', (e) => {
       const { matchId } = JSON.parse(e.data);
       setTyping((t) => ({ ...t, [matchId]: true }));
@@ -318,6 +321,18 @@ export default function App() {
     );
   }
   if (!boot || !me) return <div className="splash"><Icon.logo width="56" height="56" /></div>;
+  if (me.ageHold) return <main className="onboard">
+    <section className="onboard-card">
+      <h1>Play is paused</h1>
+      <p>Wavelength is for people aged 18 and over. If we misunderstood your age, contact <a href="mailto:dave@insbyr.com">dave@insbyr.com</a> with your player ID. Please don’t email identity documents.</p>
+      <p>Player ID <code style={{ overflowWrap: 'anywhere' }}>{me.playerId}</code></p>
+      <Support />
+      <button className="btn" onClick={refreshMe}>Check status</button>
+      <button className="btn danger small" onClick={() => setSettings(true)}>Delete my data</button>
+      {toast && <p role="alert">{toast}</p>}
+      {settings && <Settings key="held" me={me} notify={notify} onClose={() => setSettings(false)} />}
+    </section>
+  </main>;
   if (!me.onboarded) return <Onboarding key={JSON.stringify([me.playerId, me.termsVersion, me.provider, me.aiAvailable])} me={me} interests={boot.interests} characters={boot.characters}
     onDone={(next) => { takeMe(next); start(); }} />;
 
@@ -442,7 +457,7 @@ export default function App() {
 
 /** Privacy and data: the AI choice, the policies, and deleting everything. */
 function Settings({ me, onMe, refresh, notify, onClose }) {
-  const [deleting, setDeleting] = useState(false);
+  const [deleting, setDeleting] = useState(!!me.ageHold);
   const [busy, setBusy] = useState(false);
   const changing = useRef(false);
   const [gifts, setGifts] = useState(null);
@@ -476,7 +491,7 @@ function Settings({ me, onMe, refresh, notify, onClose }) {
         <h2>Delete all your data?</h2>
         <p className="muted">This deletes your name, matches, chats, pictures, voice messages, energy and gems for good. It cannot be undone.</p>
         <div className="row">
-          <button className="btn" data-autofocus onClick={() => setDeleting(false)}>Keep my data</button>
+          <button className="btn" data-autofocus onClick={() => me.ageHold ? onClose() : setDeleting(false)}>Keep my data</button>
           <button className="btn danger" disabled={busy} onClick={erase}>Delete everything</button>
         </div>
       </Dialog>
@@ -485,6 +500,7 @@ function Settings({ me, onMe, refresh, notify, onClose }) {
   return (
     <Dialog label="Settings" className="settings-modal" onClose={onClose}>
       <h2>Settings</h2>
+      <p className="small">Player ID <code style={{ overflowWrap: 'anywhere' }}>{me.playerId}</code></p>
       <section className="setting">
         <h3>AI replies</h3>
         <p className="muted small">
@@ -505,7 +521,7 @@ function Settings({ me, onMe, refresh, notify, onClose }) {
         <h3>Saved gifts</h3>
         {gifts === null ? <button className="link" onClick={() => api('/gifts').then((d) => setGifts(d.gifts)).catch((e) => notify(e.message))}>Show my codes</button>
           : gifts.length ? gifts.map((g) => <p key={g.offerId}>{g.title} {g.value} · <code>{g.code}</code>
-              {g.expiresAt && <small> · Use by {new Date(g.expiresAt).toLocaleDateString()}</small>}</p>) : <p>No codes yet.</p>}
+              {g.redeemBy && <small> · Use by {g.redeemBy}</small>}</p>) : <p>No codes yet.</p>}
       </section>
       <section className="setting">
         <h3>Privacy</h3>

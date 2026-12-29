@@ -68,10 +68,17 @@ export const addMessages = (list, more) => {
  * meanwhile that there would be a hole between the two. Returns { messages, more }.
  */
 export function withLatest(old, page, oldMore) {
-  const first = page.messages[0]?.id;
-  const at = old.findIndex((m) => m.id === first);
-  if (at < 0) return { messages: page.messages, more: !!page.more };
-  return { messages: [...old.slice(0, at), ...page.messages], more: at > 0 ? oldMore : !!page.more };
+  if (!page.messages.length && old.length) return { messages: old, more: oldMore };
+  const at = old.findIndex((m) => m.id === page.messages[0]?.id);
+  const live = old.filter((m) => m.id > page.messages.at(-1)?.id);
+  const prefix = at > 0 ? old.slice(0, at) : [];
+  return { messages: [...prefix, ...page.messages, ...live], more: at > 0 ? oldMore : !!page.more };
+}
+
+// A gift, level note or date follow-up may arrive after the pending prompt.
+export function unansweredChoices(messages) {
+  const last = messages.findLast((m) => m.sender === 'user' || (m.sender === 'character' && m.meta?.choices));
+  return last?.sender === 'character' ? last.meta.choices : null;
 }
 
 /** One block of an event stream, or null when it carries no data. */

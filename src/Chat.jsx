@@ -1,14 +1,14 @@
 import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import Support from './Support.jsx';
 import { outbox, readQueue } from './outbox.js';
-import { isCrisis } from '../server/support.js';
+import { declaresMinor, isCrisis } from '../server/support.js';
 import { api, UPLOAD_TIMEOUT } from './api.js';
 import { hasMouse, useSeconds } from './hooks.js';
 import { useMedia, viewPicture } from './media.js';
 import { copyText } from './native.js';
 import Dialog from './Dialog.jsx';
 import { Avatar, Icon, Photos, Scene } from './Art.jsx';
-import { addMessages, callName, withLatest } from './state.js';
+import { addMessages, callName, unansweredChoices, withLatest } from './state.js';
 
 const PAGE = 50; // messages fetched at a time
 
@@ -113,7 +113,7 @@ function DateModal({ match, date, onChoose, onClose, choosing }) {
   return (
     <Dialog label={date.title} className="date-modal" onClose={onClose}>
         <div className="date-art">
-          <Scene name={DATE_ART[match.character.id]?.[date.idx] || 'sea'} />
+          <Scene name={date.art || DATE_ART[match.character.id]?.[date.idx] || 'sea'} />
           <Avatar look={match.character.look} photo={match.character.photos[0]} size={72} />
         </div>
         <header>
@@ -222,6 +222,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
     if (openChat.current !== chat || recRef.current || recordingPermission.current !== consent) return stream.getTracks().forEach((t) => t.stop());
     const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
     const r = { recorder, epoch: consent, chunks: [], keep: false, started: Date.now() };
+    recorder.onstart = () => { r.mime = recorder.mimeType; };
     recorder.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
     recorder.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
@@ -232,7 +233,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
         if (recordingPermission.current !== consent) return setUnsent(reader.result);
         send({ voice: reader.result, aiEpoch: consent });
       };
-      reader.readAsDataURL(new Blob(r.chunks, { type: recorder.mimeType }));
+      reader.readAsDataURL(new Blob(r.chunks, { type: r.mime || r.chunks[0]?.type || recorder.mimeType }));
     };
     r.timer = setInterval(() => {
       const seconds = Math.floor((Date.now() - r.started) / 1000);
@@ -393,6 +394,8 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
       if (picture) setImage(null);
       if (voice) setUnsent(null);
     } catch (e) {
+      // A server refusal is final for this attempt. Only uncertain sends need reconciliation.
+      if (item && e.refused) forget(item);
       const waiting = e.status === 409 && e.message.startsWith('Wait for the reply');
       if (waiting && body && !media && !payload.queued) {
         if (queued == null || isCrisis(body)) hold();
@@ -402,8 +405,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
         if (payload.queued) setQueue(null);
         if (body) setText((t) => t || body);
         if (voice) setUnsent(e.status === 422 || e.status === 413 ? null : voice);
-        if (item && [400, 403, 404, 409, 413, 422].includes(e.status)) forget(item);
-        else setUnresolved(pending.list());
+        setUnresolved(pending.list());
         if (choiceId != null && e.status === 409) load();
         notify(e.message);
       }
@@ -415,7 +417,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
   };
 
   const submit = () => {
-    if ((queued != null && !isCrisis(text)) || (!text.trim() && (!image || support)) || (noEnergy && !support)) return;
+    if ((queued != null && !isCrisis(text)) || (!text.trim() && (!image || support)) || (noEnergy && !support && !declaresMinor(text))) return;
     send(image && !support ? { text: text.trim(), image } : { text });
   };
 
@@ -481,7 +483,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
     .then((d) => { add([d.message]); onMatch(d.match); onWallet(d.wallet); })
     .catch((e) => notify(e.message));
 
-  const choices = !typing && newest?.sender === 'character' ? newest.meta.choices : null;
+  const choices = !typing && unansweredChoices(messages);
   const lastMine = messages.findLast((m) => m.sender === 'user');
   const lvl = match.level;
   const span = lvl.next ? lvl.next.min - lvl.min : 1;
@@ -550,7 +552,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
             )}
             <Support />
             {urgent && <p role="alert" className="muted small">If you might hurt yourself, call or text 988 in the US or Canada, or contact local emergency services. You can send this message for free.</p>}
-            {noEnergy && !support && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
+            {noEnergy && !support && !declaresMinor(text) && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
             {image && (
               <div className="attached">
                 <img src={image} alt="Picture to send" />
@@ -594,7 +596,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
                   enterKeyHint="send"
                   autoFocus={hasMouse()}
                 />
-                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && (!image || support)) || busy || (queued != null && !isCrisis(text)) || (noEnergy && !support)} aria-label="Send"><Icon.send /></button>
+                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && (!image || support)) || busy || (queued != null && !isCrisis(text)) || (noEnergy && !support && !declaresMinor(text))} aria-label="Send"><Icon.send /></button>
             </div>
             )}
           </form>
@@ -669,7 +671,7 @@ const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, r
 export default Chat;
 
 function Offer({ msg }) {
-  const { kind, title, code, value, description, expiresAt } = msg.meta;
+  const { kind, title, code, value, description, redeemBy } = msg.meta;
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -692,7 +694,7 @@ function Offer({ msg }) {
           <code>{code}</code>
           <button className="btn small" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
         </div>
-        {expiresAt && <small className="muted">Use by {new Date(expiresAt).toLocaleDateString()}</small>}
+        {redeemBy && <small className="muted">Use by {redeemBy}</small>}
       </div>
     </>
   );

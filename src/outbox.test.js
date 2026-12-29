@@ -27,7 +27,14 @@ test('a queued message remembers permission across reload and interleaved sends'
 test('native tokens survive read, write and verification failures and process restart', async () => {
   let stored = 'prior';
   const prefs = { get: async () => ({ value: stored }), set: async () => { throw Error('write failed'); } };
-  const session = credentials(() => prefs);
+  const Preferences = new Proxy(prefs, {
+    get(target, prop) {
+      assert.notEqual(prop, 'then', 'never pass a Capacitor proxy to promise resolution');
+      return target[prop];
+    },
+  });
+  const loadModule = async () => ({ Preferences });
+  const session = credentials(loadModule);
   await session.load();
   await assert.rejects(session.save('next'), /write failed/);
   prefs.set = async () => {};
@@ -39,7 +46,11 @@ test('native tokens survive read, write and verification failures and process re
   prefs.get = get;
   prefs.set = async ({ value }) => { stored = value; };
   await session.save('next');
-  const restarted = credentials(() => prefs);
+  const restarted = credentials(loadModule);
   await restarted.load();
   assert.equal(restarted.headers().Authorization, 'Bearer next');
+  prefs.remove = async () => { stored = null; };
+  await restarted.clear();
+  await session.load();
+  assert.deepEqual(session.headers(), {});
 });

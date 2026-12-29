@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import http2 from 'node:http2';
 import { apnsSender } from './push.js';
 
@@ -38,4 +39,33 @@ test('a push that cannot be sent to Apple is reported, and never stops the serve
     const gone = await apns.send('tok', { title: 'Juno', body: 'hi', data: { matchId: 1 } });
     assert.deepEqual([gone.ok, gone.gone, gone.status], [false, true, 410]);
   } finally { for (const s of sessions) s.destroy(); server.close(); }
+});
+
+test('an Apple push timeout retires that connection and a late error leaves its successor intact', async (t) => {
+  const opened = [];
+  t.mock.method(http2, 'connect', () => {
+    const conn = new EventEmitter();
+    opened.push(conn);
+    conn.unref = () => {};
+    conn.destroy = () => { conn.destroyed = true; };
+    conn.request = () => {
+      const req = new EventEmitter();
+      req.setTimeout = (_, cb) => { req.timeout = cb; };
+      req.end = () => {
+        if (opened.length === 1) return req.timeout();
+        req.emit('response', { ':status': 200 });
+        req.emit('end');
+      };
+      return req;
+    };
+    return conn;
+  });
+  const apns = sender();
+  const send = () => apns.send('token', { title: 'New message', body: 'Hi' });
+  assert.equal((await send()).reason, 'timeout');
+  assert.ok(opened[0].destroyed);
+  assert.ok((await send()).ok);
+  opened[0].emit('error', Error('late'));
+  assert.ok((await send()).ok);
+  assert.equal(opened.length, 2);
 });

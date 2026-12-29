@@ -13,7 +13,7 @@ export const API_BASE = isNative ? String(import.meta.env.VITE_API_BASE || '').r
 export const SITE = API_BASE || '';
 export const PUSH_ENABLED = isNative && import.meta.env.VITE_PUSH === '1';
 
-const session = credentials(async () => (await import('@capacitor/preferences')).Preferences);
+const session = credentials(() => import('@capacitor/preferences'));
 export const loadToken = async () => { if (isNative) await session.load(); };
 export const authHeaders = () => session.headers();
 export const saveToken = async (value) => { if (isNative) await session.save(value); };

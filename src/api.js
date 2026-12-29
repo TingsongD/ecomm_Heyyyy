@@ -24,10 +24,10 @@ export async function api(path, body, method, { timeout = TIMEOUT } = {}) {
       ? 'Wavelength is taking too long to answer. Try again in a moment.'
       : 'Could not reach Wavelength. Check your connection and try again.'), { offline: true });
   }
-  if ((res.status === 401 || res.status === 409) && path !== '/me' && path !== '/profile') {
+  if ((res.status === 401 || res.status === 409 || data?.ageHold) && path !== '/me' && path !== '/profile') {
     window.dispatchEvent(new Event('wl-refresh'));
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status, refused: typeof data?.error === 'string' });
   return data;
 }
 

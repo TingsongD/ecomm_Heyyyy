@@ -1,5 +1,19 @@
 # Development log
 
+## 2026-12-29 · Mobile startup and follow-up review
+
+The review covered [the PR #7 merge](https://github.com/TingsongD/ecomm_Heyyyy/commit/0f9ebc201ec04d13cc94140e02ee25010701f11f). Both phone launch checks failed there. Awaiting the Capacitor storage proxy could leave startup waiting indefinitely. The client now imports the module and calls the plugin directly. A proxy regression test exercises sign-in, recovery and deletion.
+
+- Chat preserves browser recording formats, unanswered choices and messages received during a refresh. Explicit send refusals leave the outbox. Classic dates select illustrations from the title and opening scene.
+- Expanded scripted crisis detection, made all four support previews neutral and added a persistent age hold. A provider outage preserves previous consent. A change of provider still requires a fresh choice.
+- Gift cards require 24 hours of account age and a 24-hour network limit. The admin view separates distribution and redemption dates, respects the minimum relationship level, retains the original sender after reset and supports player lookup and paging. Ordinary agreement no longer counts as a request for a deal.
+- The container runs as `node`. The [upgrade guide](../README.md#upgrading-an-existing-installation) covers existing volumes, and the proxy guidance covers Google’s forwarding chain. Signed release runs have a separate concurrency group.
+- Added heartbeat acknowledgements and retired timed-out Apple connections. The original reports of signal loss and live APNs stalls still need device verification.
+
+### Verification before push
+
+113 selected Node 26 tests passed using Express, SQLite and an in-memory transport with a subset of classics, placeholder portraits and simulated services. The upgrade rehearsal passed on a temporary database. React with jsdom exercised receipt recovery, a queued message across a permission change, a refusal at zero energy, support and the age hold. GitHub runs the complete suite and native launch checks on push. Deployment, signing and store upload remain on hold.
+
 ## 2026-12-28 · Player safeguards and mobile release checks
 
 [PR #7](https://github.com/TingsongD/ecomm_Heyyyy/pull/7) · [Initial review snapshot](https://github.com/TingsongD/ecomm_Heyyyy/commit/ac969f653b9b45a801510e7805acb7828a3e777c) · [Follow-up fixes](https://github.com/TingsongD/ecomm_Heyyyy/commit/711aee5c5baa336469fc24f691f64d0dac77cd51)
@@ -21,10 +35,10 @@
 | Upgrade from [the previous main revision](https://github.com/TingsongD/ecomm_Heyyyy/commit/b9479a11c865ac2f85f12f3f175ab5677721b726) | Passed on a temporary database. Verified ten player references, wallet balances, credential rotation, historical codes, prompt migration, restart, foreign keys and database integrity. |
 | React with jsdom | Passed onboarding, lost-receipt recovery, queued consent, urgent text after an energy rejection and wallet refresh. Used cached React 18, simulated events and a stub native bridge. |
 | Build preparation | Parsed JSX and workflow YAML, syntax-checked the web smoke script and bundled client code with external packages and CSS. |
-| GitHub Actions | The [test run](https://github.com/TingsongD/ecomm_Heyyyy/actions/runs/52443312950) and [mobile run](https://github.com/TingsongD/ecomm_Heyyyy/actions/runs/52443312946) stopped before executing steps. Both cited account payments or a spending limit. |
+| GitHub Actions | After the initial account restriction cleared, the merge ran 105 tests on each of Node 22 and 24. Web builds, browser checks, Android builds and the iOS simulator build passed. Both native launch checks failed. |
 
 ### Before release
 
-1. Clear the GitHub Actions account restriction and run the complete suite, including all characters, video scripts, WebSocket and HTTP/2 tests. Verify both production builds, Chrome smoke checks and native builds. Test notifications on configured devices.
+1. Verify both native launches, actual recordings and notifications on configured devices.
 2. Rehearse the [SQLite upgrade and rollback](../README.md#upgrading-an-existing-installation) with a backup. Coordinate the [client API update](CLIENT.md) across web and mobile. Reconcile historical codes with issuers before enabling real-value offers.
 3. Verify the deployed service and push configuration using the [signing checklist](MOBILE.md#before-signing). Store signing and upload are separate manual actions.

@@ -10,11 +10,12 @@ async function client(ai = null) {
   const app = createApp(db, { pace: 0, ai, adminPassword: 'letmein' });
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
-  const session = () => {
+  app.set('trust proxy', 1);
+  const session = (ip = '192.0.2.1') => {
     let cookie = '';
     return playerClient(async (method, url, body) => {
       const res = await fetch(base + url, {
-        method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined,
+        method, headers: { 'Content-Type': 'application/json', cookie, 'X-Forwarded-For': ip }, body: body ? JSON.stringify(body) : undefined,
       });
       const set = res.headers.get('set-cookie');
       if (set) cookie = set.split(';')[0];
@@ -30,12 +31,16 @@ async function closeMatch(call, db, characterId) {
   const { match } = (await call('POST', '/api/swipe', { characterId, like: true })).body;
   await settle();
   db.prepare('UPDATE matches SET score = 70 WHERE id = ?').run(match.id);
+  db.prepare('UPDATE users SET created_at=created_at-86400001 WHERE id=(SELECT user_id FROM matches WHERE id=?)').run(match.id);
   return match;
 }
 
 test('asking for a deal counts, but "deal with" does not', () => {
   assert.ok(asksOffer('got any deals for me?'));
   assert.ok(asksOffer('do you have a coupon'));
+  assert.ok(asksOffer('do you have a good deal?'));
+  assert.ok(!asksOffer("it's a deal"));
+  assert.ok(!asksOffer('that was a good deal'));
   assert.ok(!asksOffer("I can't deal with this week"));
 });
 
@@ -52,7 +57,7 @@ test('pooled offers give each person their own code, and copies are counted', as
 
     const got = [];
     for (let i = 0; i < 3; i += 1) {
-      const call = session();
+      const call = session(`192.0.2.${i+1}`);
       const match = await closeMatch(call, db, 'soren');
       await call('POST', `/api/chat/${match.id}/send`, { text: 'any gift card for me?' });
       await settle();

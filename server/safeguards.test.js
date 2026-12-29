@@ -15,7 +15,7 @@ async function until(check, ms = 2000) {
   }
 }
 
-function fixture(t, ai = null) {
+function fixture(t, ai = null, push = null) {
   const db = openDb(':memory:');
   const q = (sql) => db.prepare(sql);
   let app, server;
@@ -26,7 +26,7 @@ function fixture(t, ai = null) {
   }
   function restart(model = ai) {
     stop();
-    app = createApp(db, { ai: model, pace: 0, adminPassword: 'local-fixture', push: null });
+    app = createApp(db, { ai: model, pace: 0, adminPassword: 'local-fixture', push });
     server = app.listen(0);
   }
   restart();
@@ -372,6 +372,7 @@ test('two simultaneous requests for the last code produce one card and no advanc
   const second = await player();
   const mod = await admin();
   db.exec('UPDATE matches SET score=60');
+  db.exec('UPDATE users SET created_at=created_at-86400001');
   await mod('/admin-api/offers', { kind: 'gift_card', title: 'Coffee', codes: 'LAST', trigger: 'ask' });
   await Promise.all([first, second].map((p) => p.send({ text: 'any gift cards?' })));
   job.resolve();
@@ -395,4 +396,145 @@ test('confirmed shared coupons remain reusable after reset and restart', async (
     restart();
   }
   assert.equal(q("SELECT COUNT(*) n FROM offer_grants WHERE code='SHARED'").get().n, 2);
+});
+
+test('a temporary provider outage preserves consent until the provider actually changes', async (t) => {
+  const ai = { provider: 'First', reply: async () => null };
+  const { player, restart } = fixture(t, ai);
+  const { call, me } = await player();
+  restart(null);
+  const offline = (await call('/api/me')).me;
+  assert.equal(offline.aiAvailable, false);
+  assert.equal(offline.aiEpoch, me.aiEpoch);
+  restart(ai);
+  const restored = (await call('/api/me')).me;
+  assert.equal(restored.aiOk, true);
+  assert.equal(restored.aiEpoch, me.aiEpoch);
+  restart({ ...ai, provider: 'Second' });
+  assert.equal((await call('/api/me')).me.aiOk, false);
+});
+
+test('recorders with quoted or spaced codec parameters pass only the audio format to transcription', async (t) => {
+  const types = [];
+  const { player, idle } = fixture(t, {
+    transcribe: async (mime) => { types.push(mime); return 'a hello ' + types.length; },
+    reply: async () => null,
+  });
+  const { send } = await player();
+  for (const type of ['audio/webm; codecs=opus', 'audio/ogg; codecs="opus"', 'audio/mp4; codecs="mp4a.40.2"']) {
+    assert.equal((await send({ voice: 'data:' + type + ';base64,YQ==' })).status, 200);
+    await idle();
+  }
+  assert.deepEqual(types, ['audio/webm', 'audio/ogg', 'audio/mp4']);
+  for (const type of ['video/mp4', 'audio/mpeg; codecs="bad', 'audio/mp4; other=evil']) {
+    assert.equal((await send({ voice: 'data:' + type + ';base64,YQ==' })).status, 400);
+  }
+});
+
+test('an underage disclosure stops scripted play until review and fresh onboarding', async (t) => {
+  const { player, admin, q, restart } = fixture(t);
+  const { call, me, send, id } = await player();
+  q('UPDATE users SET energy=0').run();
+  const held = await send({ text: 'I am 15 years old', image: 'data:image/png;base64,YQ==' });
+  assert.equal(held.status, 403);
+  assert.equal(held.ageHold, true);
+  restart();
+  const current = (await call('/api/me')).me;
+  assert.ok(current.ageHold && !current.onboarded && !current.aiOk);
+  assert.equal((await call('/api/deck')).status, 403);
+  assert.equal((await call('/api/date/' + id + '/start', {})).status, 403);
+  assert.equal(q("SELECT count(*) n FROM messages WHERE sender='user'").get().n, 0);
+  const accept = { name: 'Ada', termsVersion: me.termsVersion, adult: true };
+  assert.equal((await call('/api/onboarding', accept)).status, 403);
+  const mod = await admin();
+  const path = '/admin-api/users/' + me.playerId + '/confirm-adult';
+  assert.equal((await mod(path, {})).status, 400);
+  assert.equal((await mod(path, { verified: true })).status, 200);
+  assert.equal((await call('/api/deck')).status, 403);
+  assert.ok((await call('/api/onboarding', accept)).me.onboarded);
+});
+
+test('a voice age disclosure stops before model chat and still permits deletion', async (t) => {
+  let calls = 0;
+  const { player } = fixture(t, { transcribe: async () => 'I’m sixteen.', reply: async () => { calls++; } });
+  const { send, call, me } = await player();
+  assert.equal((await send({ voice: 'data:audio/webm;base64,YQ==' })).ageHold, true);
+  assert.equal(calls, 0);
+  assert.ok((await call('/api/me', { playerId: me.playerId }, 'DELETE')).ok);
+});
+
+test('a card needs an established account and a free network slot, even after deletion and restart', async (t) => {
+  const { player, admin, db, q, idle, restart } = fixture(t);
+  const mod = await admin();
+  const { offer } = await mod('/admin-api/offers', { kind: 'gift_card', title: 'Coffee', codes: 'ONE,TWO', trigger: 'ask' });
+  assert.ok(offer);
+  const a = await player();
+  db.exec('UPDATE matches SET score=60');
+  const ask = async (p, text) => {
+    assert.equal((await p.send({ text })).status, 200);
+    await idle();
+    return q('SELECT count(*) n FROM offer_grants').get().n;
+  };
+  assert.equal(await ask(a, 'a gift card please'), 0);
+  db.exec('UPDATE users SET created_at=created_at-86400001');
+  assert.equal(await ask(a, 'have you got a gift card?'), 1);
+  const gift = (await a.call('/api/gifts')).gifts[0];
+  assert.equal(gift.network, undefined);
+  assert.match(q('SELECT digest FROM gift_networks').get().digest, /^[0-9a-f]{64}$/);
+  assert.ok((await a.call('/api/me', { playerId: a.me.playerId }, 'DELETE')).ok);
+  restart();
+  const b = await player();
+  db.exec('UPDATE matches SET score=60; UPDATE users SET created_at=created_at-86400001');
+  assert.equal(await ask(b, 'a gift card please'), 1);
+  db.exec('UPDATE gift_networks SET at=at-86400001');
+  assert.equal(await ask(b, 'do you have any gift cards today?'), 2);
+});
+
+test('the player sees only the issuer date and the original sender survives a reset', async (t) => {
+  const { player, admin, db, idle } = fixture(t);
+  const mod = await admin();
+  assert.ok((await mod('/admin-api/offers')).levels.every((l) => l.level >= RULES.giftMinLevel));
+  const fields = { title: 'Coffee', code: 'BREW', trigger: 'ask', expiresAt: Date.now() + 86400000, minLevel: 0 };
+  assert.equal((await mod('/admin-api/offers', { ...fields, redeemBy: '2099-02-31' })).status, 400);
+  const { offer } = await mod('/admin-api/offers', { ...fields, redeemBy: '2099-05-14' });
+  assert.equal(offer.minLevel, RULES.giftMinLevel);
+  const p = await player();
+  db.exec('UPDATE matches SET score=60');
+  await p.send({ text: 'do you have a deal?' });
+  await idle();
+  await p.call('/api/reset', {});
+  await mod('/admin-api/offers/' + offer.id, { ...offer, redeemBy: '2099-12-31' }, 'PUT');
+  const { gifts } = await p.call('/api/gifts');
+  assert.equal(gifts[0].redeemBy, '2099-05-14');
+  assert.equal(gifts[0].expiresAt, undefined);
+  assert.equal((await mod('/admin-api/offers/' + offer.id + '/grants')).grants[0].characterId, 'juno');
+});
+
+test('moderators can locate the oldest player beyond the old 500-row limit', async (t) => {
+  const { player, admin, q } = fixture(t);
+  const { me } = await player();
+  const mod = await admin();
+  const insert = q("INSERT INTO users(id,name,energy,energy_at,gems,created_at) VALUES(?,'Sam',1,1,1,?)");
+  for (let i = 0; i < 600; i++) insert.run('visitor-' + i, Date.now() + 100 + i);
+  const last = await mod('/admin-api/users?page=13');
+  assert.equal(last.total, 601);
+  assert.equal(last.users[0].id, me.playerId);
+  for (const query of [me.playerId, 'ada']) {
+    const page = await mod('/admin-api/users?q=' + query);
+    assert.deepEqual(page.users.map((u) => u.id), [me.playerId]);
+  }
+});
+
+test('the opener and all three support follow-ups use neutral push previews', async (t) => {
+  const sent = [];
+  const push = { ios: { send: async (_, payload) => { sent.push(payload); return { ok: true }; } } };
+  const { player, idle, restart } = fixture(t, null, push);
+  const { call, send } = await player();
+  await call('/api/push', { token: 'a'.repeat(64), platform: 'ios' });
+  for (const text of ['I wish I was dead', 'thank you', 'I called', 'someone is here']) {
+    restart(); // reset the push rate limit between turns
+    assert.equal((await send({ text })).status, 200);
+    await idle();
+  }
+  assert.deepEqual(sent.map((p) => p.body), Array(4).fill('You have a new message.'));
 });

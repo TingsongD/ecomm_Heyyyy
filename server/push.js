@@ -37,7 +37,11 @@ export function apnsSender(env = process.env) {
   const connect = () => {
     if (!session || session.closed || session.destroyed) {
       session = http2.connect(host);
-      session.on('error', () => { session = null; });
+      const opened = session;
+      const forget = () => { if (session === opened) session = null; };
+      opened.on('error', forget);
+      opened.on('close', forget);
+      opened.on('goaway', forget);
       session.unref();
     }
     return session;
@@ -49,15 +53,17 @@ export function apnsSender(env = process.env) {
       return new Promise((resolve) => {
         // Every failure resolves: a push that cannot be sent must never stop the server.
         const fail = (reason) => resolve({ ok: false, gone: false, reason });
-        let req;
+        let req, connection;
         try {
-          req = connect().request({
+          connection = connect();
+          req = connection.request({
             ':method': 'POST', ':path': `/3/device/${deviceToken}`, authorization: `bearer ${auth()}`,
             'apns-topic': env.APNS_BUNDLE_ID, 'apns-push-type': 'alert', 'apns-priority': '10',
             'content-type': 'application/json',
           });
         } catch (e) {
-          session = null;
+          if (session === connection) session = null;
+          connection?.destroy();
           return fail(e.message);
         }
         let status = 0;
@@ -72,7 +78,11 @@ export function apnsSender(env = process.env) {
         });
         req.on('error', (e) => fail(e.message));
         req.on('close', () => fail('closed'));
-        req.setTimeout(10000, () => req.close());
+        req.setTimeout(10000, () => {
+          fail('timeout');
+          if (session === connection) session = null;
+          connection.destroy();
+        });
         req.end(payload);
       });
     },

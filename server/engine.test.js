@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { declaresMinor } from './support.js';
+import { CLASSICS } from './classics/index.js';
 import assert from 'node:assert/strict';
 import { isCrisis, planCrisis, planReply } from './engine.js';
 
@@ -35,4 +37,27 @@ test('repeating free text cannot earn points through a different reply branch', 
   for (let i = 0; i < 25; i++) assert.equal(score('You are so funny!'), 0);
   assert.equal(score('shut up'), -4);
   assert.equal(score('shut up'), -4);
+});
+
+test('support recognizes distress without treating devices or film titles as a crisis', () => {
+  for (const text of ['I wish I was dead', 'I wish I were dead', 'there is no reason to live',
+    'there’s nothing left to live for', 'I want to take my own life', 'I hope I never wake up',
+    'I don’t want to wake up', 'Everyone would be better off without me', 'no point in living',
+    'I wish I had never been born', 'I just want to die', 'I am going to hurt myself',
+    'I can’t go on', 'I watched Suicide Squad and I want to die', 'my phone is going to die but I feel suicidal']) {
+    assert.ok(isCrisis(text), text);
+  }
+  for (const text of ['my phone is going to die', 'battery is about to die', 'I just watched Suicide Squad',
+    'I’m going to die of laughter', 'my laptop is going to die', "I can't go on a date", "I don't want to wake up early", 'take my life savings']) assert.ok(!isCrisis(text), text);
+});
+
+test('age holds target present disclosures', () => {
+  for (const line of ["I'm 17", 'I am 15 years old', 'im only 14!', 'I’m under 18', 'I am a minor', 'I’m sixteen.']) assert.ok(declaresMinor(line), line);
+  for (const line of ['I was 15', 'she is 16', 'I’m 15 minutes late', "I'm 18", 'I am 17 miles away', 'I am 150']) assert.ok(!declaresMinor(line), line);
+});
+
+test('both dates for each classic receive a supported illustration', () => {
+  const art = CLASSICS.CHARACTERS.flatMap((c) => [c.date.art, CLASSICS.MORE[c.id].date.art]);
+  assert.ok(art.every((name) => ['lighthouse', 'harbor', 'sea', 'summit', 'bog', 'oven', 'pottery', 'desk', 'meadow', 'stars'].includes(name)));
+  assert.ok(new Set(art).size > 1);
 });

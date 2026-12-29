@@ -351,6 +351,7 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
     await call('POST', '/api/onboarding', { name: 'Sam', interests: ['sea'] });
     const match = (await call('POST', '/api/swipe', { characterId: 'soren', like: true })).body.match;
     await settle();
+    db.exec('UPDATE users SET created_at = created_at - 86400001');
     // Below Close, characters do not send gifts.
     await call('POST', `/api/chat/${match.id}/send`, { text: 'do you have a coupon for me?' });
     await settle();

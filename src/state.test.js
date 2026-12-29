@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addMessages, callName, closeTopLayer, localWallet, parseEvent, typingOf, walletAt, walletChangesAt, withLatest, withMatch, withMatches,
+  addMessages, callName, closeTopLayer, localWallet, parseEvent, typingOf, unansweredChoices, walletAt, walletChangesAt, withLatest, withMatch, withMatches,
 } from './state.js';
 
 test('typing follows the refreshed list, so a reply that landed while away clears it', () => {
@@ -54,6 +54,14 @@ test('a phone whose clock is wrong still counts down correctly', () => {
   assert.equal(w.nextClaimAt, null);
 });
 
+test('only an unanswered prompt survives a gift or date follow-up', () => {
+  const choices = [{ id: 'prompt.0' }];
+  const chat = [{ sender: 'character', meta: { choices } }, { sender: 'system' },
+    { sender: 'character', kind: 'offer' }, { sender: 'character', kind: 'text' }];
+  assert.equal(unansweredChoices(chat), choices);
+  assert.equal(unansweredChoices([...chat, { sender: 'user' }]), null);
+});
+
 test('a short list from the server keeps the detail the app already had', () => {
   const full = { id: 1, unread: 2, last: { at: 1 }, dates: ['a date'], character: { id: 'juno', name: 'Juno', bio: 'Radio host.' } };
   const [m, n] = withMatches([full], [{ id: 1, unread: 0, last: { at: 5 }, character: { id: 'juno', name: 'Juno' } }, { id: 2, character: { id: 'dax' } }]);
@@ -78,6 +86,10 @@ test('catching up after a dropped connection keeps older messages, and leaves no
   // So much arrived that the two do not meet: start from the newest page and offer the rest.
   r = withLatest(page(1, 2), { messages: page(8, 9), more: true }, false);
   assert.deepEqual([ids(r.messages), r.more], [[8, 9], true]);
+  r = withLatest(page(1, 2, 3, 6), { messages: page(3, 4, 5), more: true }, false);
+  assert.deepEqual([ids(r.messages), r.more], [[1, 2, 3, 4, 5, 6], false]);
+  assert.deepEqual(ids(withLatest(page(6), { messages: page(4, 5), more: true }, false).messages), [4, 5, 6]);
+  assert.deepEqual(ids(withLatest(page(6), { messages: [] }, false).messages), [6]);
   r = withLatest([], { messages: [], more: false }, true);
   assert.deepEqual([r.messages, r.more], [[], false]);
 });

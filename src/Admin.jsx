@@ -147,7 +147,7 @@ function Reports({ onSignedOut }) {
   );
 }
 
-const BLANK = { kind: 'coupon', title: '', code: '', codes: '', value: '', description: '', trigger: 'any', minLevel: 0, maxGrants: 0, expiresAt: '', active: true };
+const BLANK = { kind: 'coupon', title: '', code: '', codes: '', value: '', description: '', trigger: 'any', minLevel: 0, maxGrants: 0, expiresAt: '', redeemBy: '', active: true };
 
 function Offers({ onSignedOut }) {
   const [d, load, error, setError] = useLoad('/offers', onSignedOut);
@@ -157,13 +157,13 @@ function Offers({ onSignedOut }) {
   const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
   const submit = (e) => {
     e.preventDefault();
-    const body = { ...form, code: form.kind === 'gift_card' ? '' : form.code, expiresAt: form.expiresAt ? new Date(`${form.expiresAt}T23:59:59`).getTime() : null };
+    const body = { ...form, minLevel: Math.max(form.minLevel, d.levels[0].level), code: form.kind === 'gift_card' ? '' : form.code, expiresAt: form.expiresAt ? new Date(`${form.expiresAt}T23:59:59`).getTime() : null };
     call(form.id ? `/offers/${form.id}` : '/offers', form.id ? 'PUT' : 'POST', body).then(() => { setForm(BLANK); load(); }, fail);
   };
   const edit = (o) => {
     const p = (n) => String(n).padStart(2, '0');
     const x = o.expiresAt && new Date(o.expiresAt);
-    setForm({ ...o, codes: '', expiresAt: x ? `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}` : '' });
+    setForm({ ...o, codes: '', redeemBy: o.redeemBy || '', expiresAt: x ? `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}` : '' });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const remove = (o) => window.confirm(`Delete "${o.title}"? Codes already sent stay in those chats.`) && call(`/offers/${o.id}`, 'DELETE').then(load, fail);
@@ -180,9 +180,10 @@ function Offers({ onSignedOut }) {
             {form.kind === 'coupon' && <label>Shared code<input value={form.code} onChange={set('code')} placeholder="WAVE-COFFEE-10" maxLength={60} required={!form.codes?.trim() && !form.pool} /></label>}
             <label>Value shown<input value={form.value} onChange={set('value')} placeholder="$10 or 20% off" maxLength={40} /></label>
             <label>Characters send it<select value={form.trigger} onChange={set('trigger')}>{Object.entries(TRIGGERS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-            <label>From relationship level<select value={form.minLevel} onChange={set('minLevel')}>{d.levels.map((l) => <option key={l.level} value={l.level}>{l.name}</option>)}</select></label>
+            <label>From relationship level<select value={Math.max(form.minLevel, d.levels[0].level)} onChange={set('minLevel')}>{d.levels.map((l) => <option key={l.level} value={l.level}>{l.name}</option>)}</select></label>
             <label>People who can get it (0 = no limit)<input type="number" min="0" value={form.maxGrants} onChange={set('maxGrants')} /></label>
             <label>Last day to send it<input type="date" value={form.expiresAt} onChange={set('expiresAt')} /></label>
+            <label>Last day to redeem (issuer date, optional)<input type="date" value={form.redeemBy} onChange={set('redeemBy')} /></label>
             <label className="wide">Unique codes, one per line (each person gets their own; a gift card needs this)<textarea required={form.kind === 'gift_card' && !form.pool} value={form.codes} onChange={set('codes')} placeholder={form.pool ? `${form.poolLeft} of ${form.pool} left. Paste more to add them.` : 'CODE-0001\nCODE-0002'} /></label>
             <label className="wide">Description and terms<textarea value={form.description} onChange={set('description')} maxLength={300} placeholder="Where it works and any conditions" /></label>
           </div>
@@ -196,19 +197,19 @@ function Offers({ onSignedOut }) {
       </section>
       <section className="panel">
         <h2>Offers</h2>
-        <p className="muted">Each person gets a given offer once, from whichever character reaches the moment first.</p>
+        <p className="muted">Each person gets an offer once. Gift cards require a 24-hour-old account and are limited to one per network every 24 hours.</p>
         {d.offers.length === 0 ? <p>No offers yet. Add one above and characters start sending it.</p> : (
           <table>
-            <thead><tr><th>Offer</th><th>Code</th><th>Sent when</th><th>Sent</th><th>Copied</th><th>Ends</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Offer</th><th>Code</th><th>Sent when</th><th>Sent</th><th>Copied</th><th>Send by / Use by</th><th>Status</th><th /></tr></thead>
             <tbody>
               {d.offers.map((o) => (
                 <tr key={o.id}>
                   <td><b>{o.title}</b><br /><span className="muted">{KINDS[o.kind]}{o.value ? `, ${o.value}` : ''}</span></td>
                   <td>{o.pool ? <span>{o.poolLeft} of {o.pool} unique left</span> : <code>{o.code}</code>}</td>
-                  <td>{TRIGGERS[o.trigger]}<br /><span className="muted">from {d.levels[o.minLevel]?.name}</span></td>
+                  <td>{TRIGGERS[o.trigger]}<br /><span className="muted">from {d.levels.find((l) => l.level === o.minLevel)?.name}</span></td>
                   <td>{o.granted}{o.maxGrants ? ` of ${o.maxGrants}` : ''}</td>
                   <td>{o.copied}</td>
-                  <td>{day(o.expiresAt) || 'No end'}</td>
+                  <td>{day(o.expiresAt) || 'No end'}<br />{o.redeemBy || 'Unspecified'}</td>
                   <td><span className={`pill ${o.active ? 'on' : 'off'}`}>{o.active ? 'Active' : 'Paused'}</span></td>
                   <td className="acts">
                     <button className="btn small" onClick={() => call(`/offers/${o.id}/grants`).then((g) => setGrants({ offer: o, rows: g.grants }), fail)}>Who got it</button>
@@ -238,26 +239,50 @@ function Offers({ onSignedOut }) {
 }
 
 function Users({ onSignedOut }) {
-  const [d, load, error, setError] = useLoad('/users', onSignedOut);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const path = `/users?q=${encodeURIComponent(search)}&page=${page}`;
+  return <section className="panel">
+    <h2>Users</h2>
+    <form className="row" onSubmit={(e) => { e.preventDefault(); setSearch(query.trim()); setPage(1); }}>
+      <label>Player ID or name<input type="search" value={query} maxLength={80} onChange={(e) => setQuery(e.target.value)} /></label>
+      <button className="btn primary">Search</button>
+      <button type="button" className="btn" onClick={() => { setQuery(''); setSearch(''); setPage(1); }}>Clear</button>
+    </form>
+    <UsersPage key={path} path={path} onSignedOut={onSignedOut} setPage={setPage} />
+  </section>;
+}
+
+function UsersPage({ path, onSignedOut, setPage }) {
+  const [d, load, error, setError] = useLoad(path, onSignedOut);
   const fail = (err) => (err.status === 401 ? onSignedOut() : setError(err.message));
   const gems = (u) => {
     const n = Number(window.prompt(`Gems to add to ${u.name} (negative to remove)`, '50'));
     if (n) call(`/users/${u.id}/grant`, 'POST', { gems: n }).then(load, fail);
   };
-  const remove = (u) => window.confirm(`Delete ${u.name} and all their chats? This cannot be undone.`) && call(`/users/${u.id}`, 'DELETE').then(load, fail);
+  const remove = (u) => window.confirm(`Delete ${u.name} (${u.id}) and all their chats? This cannot be undone.`) && call(`/users/${u.id}`, 'DELETE').then(load, fail);
   if (!d) return <p className="error">{error}</p>;
   return (
-    <section className="panel">
-      <h2>Users</h2>
+    <>
+      <div className="row">
+        <button className="btn small" disabled={d.page <= 1} onClick={() => setPage(d.page - 1)}>Previous</button>
+        <span>{d.total} players · Page {d.page} of {d.pages}</span>
+        <button className="btn small" disabled={d.page >= d.pages} onClick={() => setPage(d.page + 1)}>Next</button>
+      </div>
       {error && <p className="error" role="alert">{error}</p>}
-      {d.users.length === 0 ? <p>Nobody has signed up yet.</p> : (
+      {d.users.length === 0 ? <p>No matching players.</p> : (
         <table>
           <thead><tr><th>Name</th><th>Joined</th><th>Matches</th><th>Messages sent</th><th>Offers</th><th>Gems</th><th>Energy</th><th /></tr></thead>
           <tbody>
             {d.users.map((u) => (
               <tr key={u.id}>
-                <td>{u.name}</td><td>{day(u.createdAt)}</td><td>{u.matches}</td><td>{u.sent}</td><td>{u.offers}</td><td>{u.gems}</td><td>{u.energy}</td>
+                <td>{u.name}<br /><code>{u.id}</code></td><td>{day(u.createdAt)}</td><td>{u.matches}</td><td>{u.sent}</td><td>{u.offers}</td><td>{u.gems}</td><td>{u.energy}</td>
                 <td className="acts">
+                  {!!u.ageHold && <button className="btn small" onClick={() => {
+                    if (window.confirm(`Have you independently confirmed that ${u.name} (${u.id}) is at least 18? Their player ID alone is insufficient.`))
+                      call(`/users/${u.id}/confirm-adult`, 'POST', { verified: true }).then(load, fail);
+                  }}>Release age hold</button>}
                   <button className="btn small" onClick={() => gems(u)}>Give gems</button>
                   <button className="btn small" onClick={() => call(`/users/${u.id}/grant`, 'POST', { refill: true }).then(load, fail)}>Refill energy</button>
                   <button className="btn small" onClick={() => remove(u)}>Delete</button>
@@ -267,7 +292,7 @@ function Users({ onSignedOut }) {
           </tbody>
         </table>
       )}
-    </section>
+    </>
   );
 }
 

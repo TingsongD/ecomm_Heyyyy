@@ -2,6 +2,8 @@ import express from 'express';
 import compression from 'compression';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { SocketAddress } from 'node:net';
+import { declaresMinor } from './support.js';
 import { MORE } from './more.js';
 import { CHARACTERS, INTERESTS, LEVELS, byId, canPicture, firstName, levelFor, publicCharacter, shortCharacter } from './characters.js';
 import { prepared, pruneVisitors, transact } from './db.js';
@@ -52,7 +54,7 @@ export const RULES = {
   newUsersPerHour: 30,
 };
 
-const VOICE_URL = /^data:(audio\/(?:webm|ogg|mp4|mpeg|wav))(?:;codecs=[\w.,-]+)?;base64,([A-Za-z0-9+/=]+)$/;
+const VOICE_URL = /^data:(audio\/(?:webm|ogg|mp4|mpeg|wav))(?:;[ \t]*codecs=[ \t]*(?:"[\w., -]+"|[\w.,-]+))?;base64,([A-Za-z0-9+/=]+)$/;
 const IMAGE_URL = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
 // Only a request for a picture counts: "show me what you mean" or "I can't picture it" does not start a paid generation.
 // Whole words only, so "picked" or "pickles" is not a picture request.
@@ -64,7 +66,17 @@ const CSP = ["default-src 'self'", "img-src 'self' data: blob:", "media-src 'sel
 const MAX_STREAMS = 6;
 const isHttps = (req) => req.secure || req.headers['x-forwarded-proto'] === 'https';
 /** One home or office: a whole IPv6 network counts as one address, since a single device can use many of them. */
-const network = (ip) => (ip.includes(':') && !ip.includes('.') ? ip.split(':').slice(0, 4).join(':') : ip);
+function network(ip) {
+  if (!ip.includes(':')) return ip;
+  try {
+    const addr = new SocketAddress({ address: ip, family: 'ipv6' }).address;
+    if (addr.startsWith('::ffff:') && addr.includes('.')) return addr.slice(7);
+    const [left, right] = addr.split('::');
+    const front = left ? left.split(':') : [];
+    const back = right ? right.split(':') : [];
+    return [...front, ...Array(8 - front.length - back.length).fill('0'), ...back].slice(0, 4).join(':');
+  } catch { return ''; }
+}
 const hash = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return h >>> 0; };
 
 export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD, push = envPush(), appOrigins } = {}) {
@@ -74,7 +86,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   // The store apps call the API from their own origin.
   mobileCors(app, appOrigins);
   app.disable('x-powered-by');
-  // Behind a proxy (Render, Fly, Cloudflare), set TRUST_PROXY (for example to 1) so req.ip and req.secure are the visitor's.
+  // Behind a proxy set TRUST_PROXY for the verified chain so req.ip and req.secure are the visitor's.
   if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
   let warned = !!process.env.TRUST_PROXY;
   app.use((req, res, next) => {
@@ -88,7 +100,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (isHttps(req)) res.set('Strict-Transport-Security', 'max-age=15552000');
     if (!warned && req.headers['x-forwarded-for']) {
       warned = true;
-      console.warn('A proxy is in front of this server but TRUST_PROXY is not set, so every visitor looks like one address and the new-player limit applies to all of them together. Set TRUST_PROXY=1.');
+      console.warn('A proxy is in front of this server but TRUST_PROXY is not set, so every visitor looks like one address and the new-player limit applies to all of them together. Verify the forwarding chain before setting TRUST_PROXY.');
     }
     next();
   });
@@ -123,9 +135,9 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   const q = prepared(db);
   const now = () => Date.now();
   // A different destination requires a new consent decision, including after a restart.
-  q('UPDATE users SET ai_ok=0, ai_epoch=ai_epoch+1, ai_provider=NULL WHERE ai_ok=1 AND ai_provider IS NOT ?').run(provider);
+  if (provider) q('UPDATE users SET ai_ok=0, ai_epoch=ai_epoch+1, ai_provider=NULL WHERE ai_ok=1 AND ai_provider IS NOT ?').run(provider);
 
-  const { pickOffer, grantOffer, markCopied } = setupAdmin(app, db, {
+  const { pickOffer, grantOffer, markCopied, giftNetwork } = setupAdmin(app, db, {
     RULES, password: adminPassword, hasAi: !!baseAi, getAi: () => ai, setAi: (on) => {
       if (!on && ai) db.exec('UPDATE users SET ai_epoch = ai_epoch+1 WHERE ai_ok=1');
       ai = on ? baseAi : null;
@@ -133,6 +145,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     },
   });
 
+  const fromNetwork = (req) => giftNetwork(network(req.ip || req.socket.remoteAddress || ''));
   // --- users -----------------------------------------------------------
   function regen(user) {
     if (user.energy >= RULES.maxEnergy) return { ...user, energy_at: now() };
@@ -165,7 +178,12 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   };
 
   // People who looked in and never started are cleared out after 30 days.
-  const tidy = () => { try { pruneVisitors(db); } catch (e) { console.error('Clearing old visitors failed:', e.message); } };
+  const tidy = () => {
+    try {
+      pruneVisitors(db);
+      q('DELETE FROM gift_networks WHERE at<=?').run(now() - 86400000);
+    } catch (e) { console.error('Clearing old visitors failed:', e.message); }
+  };
   tidy();
   const tidying = setInterval(tidy, 86400000);
   tidying.unref();
@@ -205,7 +223,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     next();
   });
 
-  const accepted = (u) => !!u.name && !!u.adult_confirmed_at && u.terms_version === termsVersion;
+  const accepted = (u) => !u.age_hold && !!u.name && !!u.adult_confirmed_at && u.terms_version === termsVersion;
   const me = (user) => ({
     playerId: user.id,
     name: user.name,
@@ -213,7 +231,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     aiAvailable: !!ai, voiceAvailable: !!ai?.transcribe,
     aiOk: !!user.ai_ok && user.ai_provider === provider,
     interests: JSON.parse(user.interests),
-    onboarded: accepted(user),
+    onboarded: accepted(user), ageHold: !!user.age_hold,
     wallet: wallet(user),
   });
 
@@ -225,7 +243,9 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
 
   const canEnable = (body) => ai && body.provider === provider;
   const stale = (res) => res.status(409).json({ error: 'Settings have changed. Refresh and confirm again.' });
+  const ageRequired = (res) => res.status(403).json({ ageHold: true, error: 'This game is for adults only. Play is paused pending age confirmation.' });
   app.post('/api/onboarding', (req, res) => {
+    if (req.user.age_hold) return ageRequired(res);
     const name = str(req.body.name, 30);
     if (!name) return res.status(400).json({ error: 'Tell us what to call you.' });
     if (req.body.adult !== true || req.body.termsVersion !== termsVersion) {
@@ -246,6 +266,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
 
   app.use('/api', (req, res, next) => {
     if (accepted(req.user) || (req.method === 'DELETE' && req.path === '/me')) return next();
+    if (req.user.age_hold) return ageRequired(res);
     return res.status(403).json({ error: 'Complete onboarding first.' });
   });
 
@@ -603,7 +624,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
    * `lead` is the pause before they read what was sent. `spent` is how long the reply already took to write,
    * which counts towards the pauses, so a slow model does not make anyone wait twice.
    */
-  function deliver(matchId, messages, delta, { lead = 700, spent = 0, epoch = null, urgent = false } = {}) {
+  function deliver(matchId, messages, delta, { lead = 700, spent = 0, epoch = null, urgent = false, origin = null } = {}) {
     const match = matchRow(matchId);
     const stop = () => {
       dropPending(matchId);
@@ -613,6 +634,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     };
     if (!match || !messages.length) return stop();
     const { user_id: userId, character_id: characterId } = match;
+    const held = () => q('SELECT age_hold FROM users WHERE id=?').get(userId)?.age_hold;
+    if (held()) return stop();
     replying.add(matchId);
     keepPending(matchId, messages, delta, epoch);
     let i = 0;
@@ -626,7 +649,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     };
     const guard = (fn) => (...args) => {
       if (closing) return;
-      try { return fn(...args); } catch (e) { recover(matchId, e); }
+      try { return held() ? stop() : fn(...args); } catch (e) { recover(matchId, e); }
     };
     /** Nothing else is coming, so the browser stops showing them as typing. */
     const quiet = () => {
@@ -677,7 +700,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
         const fresh = matchRow(matchId);
         // A new level can come with a gift card or code from the admin's offers.
         if (notes.some((n) => n.includes(' are now ')) && !fresh.ended && !messages.some((x) => x.kind === 'offer')) {
-          const offer = pickOffer(userId, fresh.character_id, levelFor(fresh.score).level, 'level_up');
+          const offer = pickOffer(userId, fresh.character_id, levelFor(fresh.score).level, 'level_up', origin);
           if (offer) messages.push(offer);
         }
         if (fresh.ended && messages.slice(i + 1).some((x) => x.kind === 'postcard')) {
@@ -711,6 +734,18 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const { choiceId: chosen, image: sentImage, voice: sentVoice, requestId } = req.body;
     const before = ownMatch(req, res);
     if (!before) return;
+    const pauseForAge = () => {
+      const id = req.user.id;
+      transact(db, () => {
+        q('UPDATE users SET age_hold=1, adult_confirmed_at=NULL, ai_ok=0, ai_provider=NULL, ai_epoch=ai_epoch+1 WHERE id=?').run(id);
+        q('DELETE FROM pending_replies WHERE match_id IN (SELECT id FROM matches WHERE user_id=?)').run(id);
+        q('DELETE FROM date_followups WHERE match_id IN (SELECT id FROM matches WHERE user_id=?)').run(id);
+        q('DELETE FROM push_tokens WHERE user_id=?').run(id);
+      });
+      emit(id, 'settings', { ageHold: true });
+      return ageRequired(res);
+    };
+    if (chosen == null && declaresMinor(str(req.body.text, 500))) return pauseForAge();
     // Older clients omit the key. Updated clients keep it across retries, including
     // a lost response, and generate a different one for a deliberate second send.
     if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) {
@@ -759,6 +794,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       if (!consentCurrent(req.user.id, listeningEpoch)) return res.status(403).json({ error: 'Your AI settings changed. Please try again.' });
       if (heard == null) return res.status(502).json({ error: 'That recording could not be heard. Try again.' });
       const said = heard.trim().slice(0, RULES.maxVoiceChars);
+      if (declaresMinor(said)) return pauseForAge();
       if (!said) {
         // Listening is paid for, so a recording with no words in it still costs the energy.
         if (!matchRow(before.id)) return res.status(404).json({ error: 'No such chat.' });
@@ -815,6 +851,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const usesAi = choiceId == null && epoch != null;
     const plan = crisis ? planCrisis(state)
       : planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: level.level });
+    if (support) for (const reply of plan.messages) reply.meta = { ...reply.meta, support: true };
     // Without a model nobody can see the picture, so the character asks about it instead of guessing.
     if (image && !usesAi && !crisis) plan.messages[0] = { kind: 'text', text: text ? 'Got the picture. Tell me the story behind it.' : 'Got your picture. What am I looking at?' };
     if (!support && !plan.repeated && level.level >= RULES.keepsakeLevel && !state.keepsakeSent && plan.delta >= 0 && !plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices)) {
@@ -831,7 +868,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       // Asking for help is never paid for.
       if (!support) spendEnergy(req.user);
       // Answering retires the choices on the prompt it answers.
-      const lastPrompt = q("SELECT * FROM messages WHERE match_id = ? AND sender = 'character' ORDER BY id DESC LIMIT 1").get(m.id);
+      const lastPrompt = q("SELECT * FROM messages WHERE match_id = ? AND sender = 'character' AND json_type(meta,'$.choices')='array' ORDER BY id DESC LIMIT 1").get(m.id);
       const meta = lastPrompt && JSON.parse(lastPrompt.meta);
       if (meta?.choices) {
         delete meta.choices;
@@ -852,8 +889,9 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     // The response has gone, so nothing below may throw: the chat would stay locked.
     const began = now();
     let offer = null;
+    const origin = fromNetwork(req);
     try {
-      if (!support && !plan.repeated) offer = giftFor(m, c, plan, text, level.level);
+      if (!support && !plan.repeated) offer = giftFor(m, c, plan, text, level.level, origin);
       // They read it and start typing while the model writes, instead of after it.
       if (usesAi && detectIntent(text) !== 'rude' && takeAi(req.user.id)) {
         const cue = later(() => {
@@ -870,18 +908,18 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (closing) return;
     if (offer && plan.delta >= 0 && (offer.meta.trigger !== 'chat' || plan.delta > 0)) plan.messages.push(offer);
     try {
-      deliver(m.id, plan.messages, plan.delta, { spent: now() - began, epoch, urgent: support });
+      deliver(m.id, plan.messages, plan.delta, { spent: now() - began, epoch, urgent: support, origin });
     } catch (e) {
       recover(m.id, e);
     }
   }));
 
   /** A gift comes when they ask for one, or unprompted after a warm message. */
-  function giftFor(m, c, plan, text, level) {
+  function giftFor(m, c, plan, text, level, origin) {
     if (plan.delta < 0) return null;
-    if (asksOffer(text)) return pickOffer(m.user_id, c.id, level, 'ask');
+    if (asksOffer(text)) return pickOffer(m.user_id, c.id, level, 'ask', origin);
     const busy = plan.messages.some((x) => x.kind === 'postcard' || x.meta?.choices);
-    return plan.delta > 0 && !busy ? pickOffer(m.user_id, c.id, level, 'chat') : null;
+    return plan.delta > 0 && !busy ? pickOffer(m.user_id, c.id, level, 'chat', origin) : null;
   }
 
   /** Has the model write the reply and puts it in the plan in place of the scripted one. */
@@ -969,7 +1007,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const scenes = dt.scenes;
     return {
       idx: d.idx || 0,
-      title: dt.title,
+      title: dt.title, art: dt.art,
       sceneIndex: d.scene,
       sceneCount: scenes.length,
       progressPct: Math.round((d.scene / scenes.length) * 100),
@@ -1050,7 +1088,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       const notes = [`You went on a date with ${firstName(c)}: ${dt.title}.`, ...(view.gained ? applyDelta(m.id, view.gained) : [])];
       if (!replay) {
         const fresh = matchRow(m.id);
-        const offer = pickOffer(req.user.id, c.id, levelFor(fresh.score).level, 'date');
+        const offer = pickOffer(req.user.id, c.id, levelFor(fresh.score).level, 'date', fromNetwork(req));
         const followup = [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])];
         q('INSERT INTO date_followups(match_id, messages) VALUES (?, ?)').run(m.id, JSON.stringify(followup));
       }
@@ -1063,6 +1101,19 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   // --- events ----------------------------------------------------------
+  // TCP may outlive a lost mobile signal. Only a recently acknowledged
+  // stream suppresses push. A heartbeat token is scoped to one user's stream.
+  const presence = new WeakMap();
+  app.post('/api/events/ack', (req, res) => {
+    for (const stream of streams.get(req.user.id) || []) {
+      const state = presence.get(stream);
+      if (state?.token && state.token === req.body.token) state.at = now();
+    }
+    res.json({ ok: true });
+  });
+  const hasStream = (userId) => [...(streams.get(userId) || [])].some((stream) =>
+    !stream.destroyed && !stream.writableEnded && now() - presence.get(stream).at < 50000);
+
   app.get('/api/events', (req, res) => {
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
@@ -1073,7 +1124,12 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     // A phone, a laptop and a few tabs are fine. Past that the oldest is closed, so one person cannot hold hundreds open.
     if (set.size >= MAX_STREAMS) { const [oldest] = set; set.delete(oldest); oldest.end(); }
     set.add(res);
-    const ping = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 20000);
+    const state = { at: now(), token: null };
+    presence.set(res, state);
+    const ping = setInterval(() => {
+      if (push) state.token = crypto.randomUUID();
+      res.write(`event: ping\ndata: ${state.token || 1}\n\n`);
+    }, 20000);
     res.on('error', () => {});
     req.on('close', () => {
       clearInterval(ping);
@@ -1082,7 +1138,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     });
   });
 
-  ({ notify: notifyPush } = setupMobile(app, db, { push, byId, hasStream: (userId) => (streams.get(userId)?.size || 0) > 0 }));
+  ({ notify: notifyPush } = setupMobile(app, db, { push, byId, hasStream }));
 
   app.use(['/api', '/admin-api'], (req, res) => res.status(404).json({ error: 'No such address.' }));
   if (staticDir && fs.existsSync(staticDir)) serveSite(app, staticDir);
@@ -1096,7 +1152,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       const data = JSON.parse(state);
       data.pending.id = crypto.randomUUID();
       const bind = (meta) => meta.choices.forEach((choice, i) => { choice.id = `${data.pending.id}.${i}`; });
-      const row = q("SELECT id,meta FROM messages WHERE match_id=? AND sender='character' ORDER BY id DESC LIMIT 1").get(id);
+      const row = q("SELECT id,meta FROM messages WHERE match_id=? AND sender='character' AND json_type(meta,'$.choices')='array' ORDER BY id DESC LIMIT 1").get(id);
       const meta = row && JSON.parse(row.meta);
       if (meta?.choices) {
         bind(meta);

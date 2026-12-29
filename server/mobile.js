@@ -154,7 +154,8 @@ export function setupMobile(app, db, { push, hasStream, byId }) {
     lastSent.set(key, now);
     const c = byId[data.match?.character?.id];
     const name = c ? firstName(c) : 'Someone';
-    const body = msg.kind === 'image' ? 'Sent you a picture' : msg.kind === 'voice' ? 'Sent you a voice message'
+    const body = msg.meta?.support || data.match?.caring ? 'You have a new message.'
+      : msg.kind === 'image' ? 'Sent you a picture' : msg.kind === 'voice' ? 'Sent you a voice message'
       : msg.kind === 'postcard' ? 'Sent you a photo' : msg.kind === 'offer' ? 'Sent you a gift' : String(msg.text || '').slice(0, 140);
     const unread = q(`SELECT COUNT(*) AS n FROM messages g JOIN matches m ON m.id = g.match_id
       WHERE m.user_id = ? AND g.sender = 'character' AND g.seen = 0`).get(userId).n;

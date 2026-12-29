@@ -18,6 +18,28 @@ const files = fs
   .sort()
   .map((f) => JSON.parse(fs.readFileSync(new URL(f, dir), 'utf8')));
 
+// Match the setting in the title first, then the opening scene. Keep a
+// consistent illustration across resume and replay, including older files.
+function illustrate(date, alternate) {
+  const settings = [
+    ['lighthouse', /\blighthouse/i], ['harbor', /\b(harbou?r|dock|pier|quay|canal|port|ship|boat)/i],
+    ['sea', /\b(sea\b|ocean|coast|waves?|beach|shore|cliff)/i], ['summit', /\b(mountain|hill|peak|summit|valley|heights)/i],
+    ['bog', /\b(marsh|fen\b|fog|mist|moor|lake|river|pond)/i], ['oven', /\b(oven|kitchen|bakery|bread|baking)/i],
+    ['pottery', /\b(clay|potter|kiln)/i], ['desk', /\b(library|study|book|desk|letter|writing|paper|ink|poem)/i],
+    ['meadow', /\b(park|garden|orchard|field|wood|tree|forest|lane|meadow|path|hedge|rose|flower)/i],
+    ['stars', /\b(star|night|moon|evening|sky|midnight|roof|balcony|dusk|twilight)/i],
+  ];
+  for (const text of [date.title, date.scenes[0]?.text]) {
+    const found = settings.find(([, pattern]) => pattern.test(text));
+    if (found) return found[0];
+  }
+  return alternate;
+}
+for (const { app, more } of files) {
+  app.date.art ??= illustrate(app.date, 'meadow');
+  more.date.art ??= illustrate(more.date, 'stars');
+}
+
 const vmDir = new URL('./video-messages/', import.meta.url);
 let videoMessages = null;
 const loadVideoMessages = () => (fs.existsSync(vmDir)

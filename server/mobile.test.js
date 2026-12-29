@@ -167,6 +167,23 @@ test('a new message goes to the phone only when the app is closed, and dead toke
   } finally { c.close(); }
 });
 
+test('a stale event connection no longer suppresses notification delivery', async (t) => {
+  const sent = [];
+  const c = await appClient({ push: { ios: { send: async (_, n) => { sent.push(n); return { ok: true }; } } } });
+  const ctl = new AbortController();
+  try {
+    const m = await startChat(c);
+    await c.call('POST', '/api/push', { token: 'b'.repeat(64), platform: 'ios' });
+    const stream = await fetch(`${c.base}/api/events`, { headers: { Authorization: `Bearer ${c.token()}` }, signal: ctl.signal });
+    assert.equal(stream.status, 200);
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 61000);
+    await c.call('POST', '/api/chat/' + m.id + '/send', { text: 'hello there' });
+    await settle();
+    assert.equal(sent.length, 1);
+  } finally { ctl.abort(); await settle(); c.close(); }
+});
+
 test('push sign-in tokens are valid JWTs', async () => {
   const ec = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const jwt = signJwt({ alg: 'ES256', kid: 'K1' }, { iss: 'TEAM', iat: 1 }, ec.privateKey.export({ type: 'pkcs8', format: 'pem' }));
