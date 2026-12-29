@@ -1,3 +1,4 @@
+import { credentials } from './credentials.js';
 // Everything that differs between the website and the iPhone/Android apps lives here.
 // On the website these are no-ops, so the site behaves exactly as before.
 import { Capacitor } from '@capacitor/core';
@@ -12,28 +13,11 @@ export const API_BASE = isNative ? String(import.meta.env.VITE_API_BASE || '').r
 export const SITE = API_BASE || '';
 export const PUSH_ENABLED = isNative && import.meta.env.VITE_PUSH === '1';
 
-const TOKEN_KEY = 'wl-token';
-let token = null;
-
-/** Loads the saved sign-in token before the app first calls the API. */
-export async function loadToken() {
-  if (!isNative) return;
-  const { Preferences } = await import('@capacitor/preferences');
-  token = (await Preferences.get({ key: TOKEN_KEY })).value || null;
-}
-export const authHeaders = () => (isNative && token ? { Authorization: `Bearer ${token}` } : {});
-export async function saveToken(value) {
-  if (!isNative || !value || value === token) return;
-  token = value;
-  const { Preferences } = await import('@capacitor/preferences');
-  await Preferences.set({ key: TOKEN_KEY, value });
-}
-export async function clearToken() {
-  if (!isNative) return;
-  token = null;
-  const { Preferences } = await import('@capacitor/preferences');
-  await Preferences.remove({ key: TOKEN_KEY });
-}
+const session = credentials(async () => (await import('@capacitor/preferences')).Preferences);
+export const loadToken = async () => { if (isNative) await session.load(); };
+export const authHeaders = () => session.headers();
+export const saveToken = async (value) => { if (isNative) await session.save(value); };
+export const clearToken = async () => { if (isNative) await session.clear(); };
 
 /** Marks the page as running inside an app, so the CSS can tell. The status bar's look is set in capacitor.config.ts. */
 export function startNative() {

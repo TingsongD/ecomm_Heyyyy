@@ -1,4 +1,6 @@
 import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import Support from './Support.jsx';
+import { outbox, readQueue } from './outbox.js';
 import { isCrisis } from '../server/support.js';
 import { api, UPLOAD_TIMEOUT } from './api.js';
 import { hasMouse, useSeconds } from './hooks.js';
@@ -87,7 +89,7 @@ function NoEnergy({ wallet, rules, onWallet, notify }) {
   useSeconds();
   const left = Math.max(0, (wallet.nextEnergyAt || Date.now()) - Date.now());
   const mmss = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
-  const refill = () => api('/energy/refill', {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
+  const refill = () => api('/energy/refill', { cost: rules.refillCost }).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
   return (
     <div className="no-energy" role="status">
       <Icon.bolt />
@@ -150,7 +152,7 @@ const Message = memo(function Message({ m, receipt, cost, onUnlock }) {
   }
   return (
     <div id={`msg-${m.id}`} className={`msg ${m.sender}`}>
-      {m.kind === 'postcard' ? <Postcard msg={m} cost={cost} onUnlock={() => onUnlock(m.id)} />
+      {m.kind === 'postcard' ? <Postcard msg={m} cost={cost} onUnlock={() => onUnlock(m.id, m.meta.cost ?? cost)} />
         : m.kind === 'image' ? <Picture msg={m} />
           : m.kind === 'voice' ? <Voice msg={m} />
             : m.kind === 'offer' ? <Offer msg={m} />
@@ -160,7 +162,7 @@ const Message = memo(function Message({ m, receipt, cost, onUnlock }) {
   );
 });
 
-const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
+const Chat = forwardRef(function Chat({ me, match, sub, onSub, typing, wallet, rules, levels, onWallet, onMatch, notify }, ref) {
   // `more` says older messages are still on the server.
   const [{ messages, more }, setThread] = useState({ messages: [], more: false });
   const setMessages = useCallback((change) => setThread((t) => ({ ...t, messages: change(t.messages) })), []);
@@ -169,7 +171,18 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const draftKey = `wl-draft-${match.id}`;
   const [text, setText] = useState(() => sessionStorage.getItem(draftKey) || '');
   const queueKey = `wl-queued-${match.id}`;
-  const [queued, setQueued] = useState(() => sessionStorage.getItem(queueKey));
+  const [queue, setQueue] = useState(() => readQueue(sessionStorage.getItem(queueKey)));
+  const queued = queue?.text;
+  const consent = me.aiAvailable && me.aiOk ? me.aiEpoch : null;
+  const canRecord = consent != null && me.voiceAvailable;
+  const recordingPermission = useRef(null);
+  recordingPermission.current = canRecord ? consent : null;
+  const [pending] = useState(() => outbox(sessionStorage, match.id));
+  const [unresolved, setUnresolved] = useState(pending.list);
+  const forget = (item) => {
+    pending.forget(item.requestId);
+    setUnresolved(pending.list());
+  };
   const boxRef = useRef(null);
   const fileRef = useRef(null);
   const [image, setImage] = useState(null);
@@ -191,7 +204,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (r.recorder.state !== 'inactive') r.recorder.stop();
     setRec(null);
   };
+  useEffect(() => {
+    if (recRef.current && recRef.current.epoch !== recordingPermission.current) stopVoice(false);
+  }, [consent, canRecord]);
   const startVoice = async () => {
+    if (!canRecord) return notify('Voice needs AI replies. Check Settings.');
     if (typing) return notify(`Wait for ${first} to finish, then record.`);
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return notify('This browser cannot record voice messages.');
     const chat = match.id;
@@ -202,15 +219,19 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
       return notify('Allow the microphone to send a voice message.');
     }
     // They may have left this chat while the browser asked about the microphone.
-    if (openChat.current !== chat || recRef.current) return stream.getTracks().forEach((t) => t.stop());
+    if (openChat.current !== chat || recRef.current || recordingPermission.current !== consent) return stream.getTracks().forEach((t) => t.stop());
     const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
-    const r = { recorder, chunks: [], keep: false, started: Date.now() };
+    const r = { recorder, epoch: consent, chunks: [], keep: false, started: Date.now() };
     recorder.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
     recorder.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
       if (!r.keep) return;
       const reader = new FileReader();
-      reader.onload = () => send({ voice: reader.result });
+      reader.onload = () => {
+        if (openChat.current !== chat) return;
+        if (recordingPermission.current !== consent) return setUnsent(reader.result);
+        send({ voice: reader.result, aiEpoch: consent });
+      };
       reader.readAsDataURL(new Blob(r.chunks, { type: recorder.mimeType }));
     };
     r.timer = setInterval(() => {
@@ -245,13 +266,21 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
   const dates = match.dates || [];
 
   const markRead = useCallback(() => api(`/chat/${match.id}/read`, {}).catch(() => {}), [match.id]);
-  const load = useCallback(() => api(`/chat/${match.id}/messages?limit=${PAGE}`).then((d) => {
-    setThread((t) => withLatest(t.messages, d, t.more));
-    setLoaded(true);
-    setFailed('');
-    onMatch({ ...d.match, unread: 0 });
-    if (d.match.unread) markRead();
-  }).catch((e) => setFailed(e.message)), [match.id, markRead, onMatch]);
+  const loadSeq = useRef(0);
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    try {
+      const d = await api(`/chat/${match.id}/messages?limit=${PAGE}`);
+      if (seq !== loadSeq.current) return;
+      setThread((t) => withLatest(t.messages, d, t.more));
+      setLoaded(true);
+      setFailed('');
+      onMatch({ ...d.match, unread: 0 });
+      if (d.match.unread) markRead();
+    } catch (e) {
+      if (seq === loadSeq.current) setFailed(e.message);
+    }
+  }, [match.id, markRead, onMatch]);
   useEffect(() => { load(); }, [load]);
 
   const older = useRef(false);
@@ -322,87 +351,84 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
     if (el.scrollTop < 300) loadOlder();
   };
 
-  // Persist only the pending text/choice, like the draft. Media retries keep
-  // their id in memory so images and audio never fill browser storage.
-  const mediaRetry = useRef({});
   const sending = useRef(false);
   const send = async (payload) => {
-    if (busy || sending.current) {
-      if (payload.queued) setTimeout(() => setRetry((n) => n + 1), 500);
-      return;
+    if (busy || sending.current) return;
+    const { text: body, choiceId, image: picture, voice } = payload;
+    const aiEpoch = Object.hasOwn(payload, 'aiEpoch') ? payload.aiEpoch : consent;
+    const media = picture || voice;
+    if (isCrisis(body) && queued != null && queued !== body) {
+      // Never send a displaced ordinary message into an active support conversation.
+      pending.prepare(queue).then(() => setUnresolved(pending.list())).catch((e) => notify(e.message));
+      setQueue(null);
     }
-    if (typing && payload.voice) {
-      setUnsent(payload.voice);
+    const hold = () => {
+      setQueue({ version: 1, text: body, aiEpoch });
+      setText((t) => t === body ? '' : t);
+    };
+    if (typing && voice) {
+      setUnsent(voice);
       return notify(`${first} is still writing. Send your recording when they finish.`);
     }
-    if (typing && payload.image) return notify(`Wait for ${first} to finish, then send the picture.`);
+    if (typing && picture) return notify(`Wait for ${first} to finish, then send the picture.`);
     if (typing) {
-      // Held until the reply lands, then sent.
-      if (payload.text && queued == null) { setQueued(payload.text); setText(''); }
+      if (body && (queued == null || isCrisis(body))) hold();
       return;
     }
-    const { text: body, choiceId, image: picture, voice } = payload;
-    const media = picture || voice;
-    const key = `wl-pending-${match.id}-${choiceId == null ? 'text' : 'choice'}`;
-    const signature = JSON.stringify([body, choiceId, choiceId == null ? null : newest?.id]);
-    const previous = media ? mediaRetry.current : JSON.parse(sessionStorage.getItem(key) || '{}');
-    const requestId = previous.signature === signature && previous.media === media
-      ? previous.requestId : Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-    const pending = { signature, requestId, media };
-    if (media) mediaRetry.current = pending;
-    else sessionStorage.setItem(key, JSON.stringify(pending));
     sending.current = true;
     setBusy(true);
+    let item;
     try {
-      const d = await api(`/chat/${match.id}/send`, { text: body, choiceId, image: picture, voice, requestId }, 'POST', media ? { timeout: UPLOAD_TIMEOUT } : {});
+      item = await pending.prepare({ text: body, choiceId, image: picture, voice, aiEpoch });
+      const d = await api(`/chat/${match.id}/send`, {
+        text: body, choiceId, image: picture, voice, requestId: item.requestId, aiEpoch: item.aiEpoch,
+      }, 'POST', media ? { timeout: UPLOAD_TIMEOUT } : {});
       if (!d.message?.id || !d.wallet) throw Object.assign(new Error('No receipt yet. Please try again.'), { offline: true });
-      if (media) mediaRetry.current = {};
-      else if (openChat.current === match.id) sessionStorage.removeItem(key);
+      if (openChat.current === match.id) forget(item);
       if (d.replayed) load();
       else setMessages((ms) => addMessages(ms.map((m) => (m.meta.choices && m.id < d.message.id ? { ...m, meta: {} } : m)), [d.message]));
       onWallet(d.wallet);
-      if (payload.queued) setQueued(null);
-      else if (payload.image || payload.text != null) setText((current) => current === text ? '' : current);
-      if (payload.image) setImage(null);
-      if (payload.voice) setUnsent(null);
+      if (payload.queued) setQueue(null);
+      else if (picture || body != null) setText((current) => current === text && (picture || current === body) ? '' : current);
+      if (picture) setImage(null);
+      if (voice) setUnsent(null);
     } catch (e) {
-      const waiting = e.message.startsWith('Wait for the reply');
-      if (payload.queued && (waiting || text)) {
-        // Stays queued (and stored) until it goes through: more reply parts are coming, or the box holds a newer draft.
-        setTimeout(() => setRetry((n) => n + 1), waiting ? 1200 : 5000);
-        if (!waiting) notify(e.message);
-      } else if (waiting && payload.text && !payload.image) {
-        // Two quick messages in a row: the second waits its turn, like one written while they type.
-        setQueued(payload.text);
-        setText((t) => (t === payload.text ? '' : t));
+      const waiting = e.status === 409 && e.message.startsWith('Wait for the reply');
+      if (waiting && body && !media && !payload.queued) {
+        if (queued == null || isCrisis(body)) hold();
+      } else if (waiting && payload.queued) {
+        setTimeout(() => setRetry((n) => n + 1), 1200);
       } else {
-        if (payload.queued) setQueued(null);
-        if (payload.text) setText((t) => t || payload.text);
-        // Only when trying again can help: not for one with no words in it, or one that is too long.
-        if (payload.voice) setUnsent(e.offline || e.status >= 500 || e.status === 409 ? payload.voice : null);
+        if (payload.queued) setQueue(null);
+        if (body) setText((t) => t || body);
+        if (voice) setUnsent(e.status === 422 || e.status === 413 ? null : voice);
+        if (item && [400, 403, 404, 409, 413, 422].includes(e.status)) forget(item);
+        else setUnresolved(pending.list());
+        if (choiceId != null && e.status === 409) load();
         notify(e.message);
       }
+    } finally {
+      sending.current = false;
+      setBusy(false);
     }
-    sending.current = false;
-    setBusy(false);
-    // On a phone, tapping an answer or sending a picture should not open the keyboard.
     if (hasMouse()) boxRef.current?.focus();
   };
 
   const submit = () => {
-    if (queued != null || (!text.trim() && (!image || support)) || (noEnergy && !support)) return;
+    if ((queued != null && !isCrisis(text)) || (!text.trim() && (!image || support)) || (noEnergy && !support)) return;
     send(image && !support ? { text: text.trim(), image } : { text });
   };
 
   useEffect(() => {
-    if (typing || busy || queued == null) return;
-    send({ text: queued, queued: true });
-  }, [typing, queued, retry]);
+    if (typing || busy || !queue || !loaded || (isCrisis(text) && !isCrisis(queued))) return;
+    send({ ...queue, queued: true });
+  }, [typing, queue, retry, loaded, isCrisis(text)]);
   useEffect(() => {
-    if (queued == null) sessionStorage.removeItem(queueKey); else sessionStorage.setItem(queueKey, queued);
-  }, [queued, queueKey]);
+    if (queue == null) sessionStorage.removeItem(queueKey);
+    else sessionStorage.setItem(queueKey, JSON.stringify(queue));
+  }, [queue, queueKey]);
 
-  const unlock = useCallback((id) => api(`/messages/${id}/unlock`, {})
+  const unlock = useCallback((id, cost) => api(`/messages/${id}/unlock`, { cost })
     .then((d) => {
       setMessages((ms) => ms.map((m) => (m.id === id ? d.message : m))); onWallet(d.wallet);
       // Bring the caption into view and hand the keyboard back to the message box.
@@ -411,14 +437,16 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
         if (hasMouse()) boxRef.current?.focus({ preventScroll: true });
       }, 50);
     })
-    .catch((e) => notify(e.message)), [setMessages, onWallet, notify]);
+    .catch((e) => { if (e.status === 409) load(); notify(e.message); }), [setMessages, onWallet, notify, load]);
 
-  const startDate = (idx) => api(`/date/${match.id}/start`, { idx, completed: dates[idx]?.completed })
+  const startDate = (idx) => api(`/date/${match.id}/start`, {
+    idx, completed: dates[idx]?.completed, energy: rules.dateEnergy, cost: dates[idx]?.completed ? 0 : dates[idx]?.gems,
+  })
     .then((d) => {
       setDate(d.date); onWallet(d.wallet); onSub('date');
       onMatch({ ...match, dates: dates.map((x) => ({ ...x, active: x.idx === d.date.idx })) });
     })
-    .catch((e) => notify(e.message));
+    .catch((e) => { if (e.status === 409) load(); notify(e.message); });
   const closeDate = () => { setDate(null); onSub(null); load(); };
   // The address says a date is open (reload, Back or Forward): pick it up where it was, or drop it.
   useEffect(() => {
@@ -445,11 +473,11 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
       onMatch({ ...d.match, unread: 0 });
       onWallet(d.wallet);
     } catch (e) {
-      if (e.status === 409) { closeDate(); load(); }
+      if (e.status === 409) closeDate();
       notify(e.message);
     } finally { setChoosing(false); }
   };
-  const rekindle = () => api(`/chat/${match.id}/rekindle`, {})
+  const rekindle = () => api(`/chat/${match.id}/rekindle`, { cost: rules.rekindleCost })
     .then((d) => { add([d.message]); onMatch(d.match); onWallet(d.wallet); })
     .catch((e) => notify(e.message));
 
@@ -487,15 +515,26 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
               </div>
             )}
             {messages.map((m) => <Message key={m.id} m={m} receipt={m === lastMine} cost={rules.unlockCost} onUnlock={unlock} />)}
-            {queued != null && <div className="msg user"><p className="bubble queued">{queued}</p><small className="receipt">Sends after {first} replies</small></div>}
+            {unresolved.map((item) => (
+              <div className="pending-send" key={item.requestId}>
+                <span>{item.media ? 'Unconfirmed attachment. Reattach the same file to retry.' : item.text || 'Unconfirmed choice'}</span>
+                {!item.media && <button className="link" disabled={busy || typing || queued != null} onClick={() => send(item)}>Retry</button>}
+                <button className="link" disabled={busy} onClick={() => forget(item)}>Dismiss</button>
+              </div>
+            ))}
+            {queued != null && <div className="msg user"><p className="bubble queued">{queued}</p><small className="receipt">Sends after {first} replies · <button type="button" className="link" disabled={busy} onClick={() => {
+                setQueue(null);
+                setText((t) => t || queued);
+              }}>Cancel</button></small></div>}
             {typing && <div className="msg character"><p className="bubble dots"><span className="sr-only">{first} is typing</span><i /><i /><i /></p></div>}
           </div>
         </div>
         {away && <button type="button" className="btn small to-latest" onClick={() => { stick.current = true; toEnd(); }}>Newest messages</button>}
 
-        {match.ended ? (
+        {match.ended && !match.caring ? (
           <div className="composer ended">
             <p>{first} has stopped replying.</p>
+            <Support />
             <button className="btn primary" onClick={rekindle}>Reach out again · {rules.rekindleCost} gems</button>
           </div>
         ) : (
@@ -509,6 +548,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                 ))}
               </div>
             )}
+            <Support />
             {urgent && <p role="alert" className="muted small">If you might hurt yourself, call or text 988 in the US or Canada, or contact local emergency services. You can send this message for free.</p>}
             {noEnergy && !support && <NoEnergy wallet={wallet} rules={rules} onWallet={onWallet} notify={notify} />}
             {image && (
@@ -520,7 +560,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
             {unsent && !rec && (
               <div className="attached unsent" role="status">
                 <span>Your voice message was not sent.</span>
-                <button type="button" className="btn primary small" disabled={busy || noEnergy} onClick={() => send({ voice: unsent })}>Try again</button>
+                <button type="button" className="btn primary small" disabled={busy || noEnergy || !canRecord || support} onClick={() => send({ voice: unsent })}>Try again</button>
                 <button type="button" className="btn small" onClick={() => setUnsent(null)}>Delete</button>
               </div>
             )}
@@ -535,7 +575,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
               <div className="composer-row">
                 <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { attach(e.target.files[0]); e.target.value = ''; if (hasMouse()) boxRef.current?.focus(); }} />
                 <button type="button" className="btn attach" disabled={noEnergy || support} aria-label="Send a picture" title="Send a picture" onClick={() => fileRef.current?.click()}><Icon.image /></button>
-                <button type="button" className="btn attach" disabled={support || noEnergy || busy || !!image || queued != null} aria-label="Record a voice message" title="Record a voice message" onClick={startVoice}><Icon.mic /></button>
+                <button type="button" className="btn attach" disabled={!canRecord || support || noEnergy || busy || !!image || queued != null} aria-label="Record a voice message" title={canRecord ? 'Record a voice message' : 'Recording needs AI replies in Settings'} onClick={startVoice}><Icon.mic /></button>
                 <textarea
                   ref={boxRef}
                   rows={1}
@@ -554,7 +594,7 @@ const Chat = forwardRef(function Chat({ match, sub, onSub, typing, wallet, rules
                   enterKeyHint="send"
                   autoFocus={hasMouse()}
                 />
-                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && (!image || support)) || busy || queued != null || (noEnergy && !support)} aria-label="Send"><Icon.send /></button>
+                <button className="btn primary send" onPointerDown={(e) => e.preventDefault() /* keeps a phone's keyboard open */} disabled={(!text.trim() && (!image || support)) || busy || (queued != null && !isCrisis(text)) || (noEnergy && !support)} aria-label="Send"><Icon.send /></button>
             </div>
             )}
           </form>
@@ -665,7 +705,7 @@ const REASONS = [
 
 /** Reporting a reply the character wrote. Reports go to the admin dashboard. */
 function ReportDialog({ name, messages, notify, onClose }) {
-  const theirs = messages.filter((m) => m.sender === 'character' && m.kind !== 'system').slice(-8).reverse();
+  const theirs = messages.filter((m) => m.sender === 'character' && m.kind !== 'system').reverse();
   const [pick, setPick] = useState(theirs[0]?.id ?? null);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
@@ -692,7 +732,7 @@ function ReportDialog({ name, messages, notify, onClose }) {
           {theirs.map((m) => (
             <label key={m.id} className="report-item">
               <input type="radio" name="msg" checked={pick === m.id} onChange={() => setPick(m.id)} />
-              <span>{label(m)}</span>
+              <span>{label(m)} <small className="muted">· #{m.id}</small></span>
             </label>
           ))}
         </fieldset>

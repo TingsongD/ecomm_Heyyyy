@@ -31,9 +31,10 @@ Replies on their way are kept in the database, so a restart or a deploy loses no
 
 1. Stop the old server and take a consistent SQLite backup of `DATA_DIR/wavelength.db` (use SQLite's `.backup` command). Treat the backup as sensitive. Test the upgrade on a copy first.
 2. Start one updated server against the database. It replaces player IDs and updates references on startup. Chats, wallets and grants are preserved. The first `GET /api/me` with a legacy credential returns a new session token. The old credential expires when the replacement is used, or after a year. Keep the old server offline. To roll back, restore both the backup and the previous build before accepting new traffic.
-3. Existing players start with scripted replies because the old default did not record explicit permission. They can opt in under Settings. Each opt-in starts a new AI history. Earlier messages and attachments stay in the chat.
-4. Check gift cards in the dashboard. The upgrade pauses cards without a unique code pool. Add fresh codes before reactivating them. Check previously shared gift cards with the issuer separately.
-5. Update the website and mobile apps. Message retries reuse a request ID and return the original receipt. Older clients without that ID do not get retry protection. Reopen dates already in progress to refresh the choices.
+3. Coordinate the web and mobile upgrade. Older apps lack required confirmation, price and prompt fields. Players must reconfirm age and terms and choose whether to share new messages with the displayed AI provider. Changing providers resets AI permission. Old messages remain visible in the game.
+4. Reconcile historical codes with issuers before activating real-value offers. The upgrade pauses unpooled gift cards and reserves issued cards and grants whose original type cannot be verified. Confirmed shared coupons remain reusable. Settings → Saved gifts survives Start over. Deleting the player removes their access.
+5. Refresh open chats. Unconfirmed sends reuse individual request IDs. A stale quote or choice requires a fresh confirmation. An interrupted voice reply can arrive as text and a pending generated picture may be omitted to avoid a second paid request. A date pauses if the chat ends. After reconnection, resume it without paying the date fee again.
+6. Review the notices and update the terms version in the server when changing them. For signed builds, follow the deployment and push checks in [docs/MOBILE.md](docs/MOBILE.md).
 
 ## Phone apps
 

@@ -133,7 +133,9 @@ function Reports({ onSignedOut }) {
                 <td>{new Date(r.created_at).toLocaleString()}</td>
                 <td>{r.character}</td>
                 <td>{REASONS[r.reason] || r.reason}</td>
-                <td><div className="report-text">{r.text || 'A picture or voice message'}{r.note && <p className="muted">Their note: {r.note}</p>}</div></td>
+                <td><div className="report-text">{r.text || (r.evidence ? 'Reported attachment' : 'Attachment unavailable')}
+                  {r.evidence && <p><a href={`/admin-api/reports/${r.id}/media`} target="_blank" rel="noreferrer">Inspect reported {r.evidence}</a></p>}
+                  {r.note && <p className="muted">Their note: {r.note}</p>}</div></td>
                 <td className="acts">{r.resolved ? <span className="pill on">Done</span>
                   : <button className="btn small" onClick={() => call(`/reports/${r.id}/resolve`, 'POST').then(load, fail)}>Mark done</button>}</td>
               </tr>

@@ -70,7 +70,7 @@ App icons and the iOS launch picture are made from `public/icon.svg`:
 
 The repository is private, so macOS minutes count ten times.
 
-Set `API_BASE` to your deployed HTTPS server before requesting a signed build. The local development address is for testing only.
+Deploy the updated server first. Set `API_BASE` to its public HTTPS origin and independently set `RELEASE_API_ORIGIN` to the approved origin (no path). Signed CI builds verify both match, check the local notices, and request `/healthz` without redirects. The response must include `X-Wavelength-Service: api-v1` and `{"ok":true}`. Run `VITE_API_BASE="$API_BASE" node scripts/check-release.mjs` with `RELEASE_API_ORIGIN` exported to check locally. Localhost is for development only.
 
 Run it by hand with **release** ticked to get a signed Play Store AAB and an App Store IPA, and
 **upload_testflight** to send the IPA to TestFlight. Those need these repository secrets:
@@ -79,11 +79,11 @@ Run it by hand with **release** ticked to get a signed Play Store AAB and an App
 | --- | --- |
 | `ANDROID_KEYSTORE_BASE64` | Upload keystore (`base64 -w0 upload.jks`). Keep a backup: Play App Signing holds the app key, but you need this one to upload. |
 | `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Its passwords and alias. |
-| `GOOGLE_SERVICES_JSON` | Firebase `google-services.json` for Android push (optional). |
+| `GOOGLE_SERVICES_JSON` | Firebase `google-services.json` required when push is enabled. The Android client package must match `APP_ID`. |
 | `APPLE_TEAM_ID` | Apple Developer team id. |
 | `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` | App Store Connect API key (App Manager role) used for signing and TestFlight upload. |
 
-Repository variables: `API_BASE` (server address), `APP_ID`, `PUSH_ENABLED` (`1` once push is set up).
+Repository variables: `API_BASE` (server address), `RELEASE_API_ORIGIN` (approved origin), `APP_ID`, `PUSH_ENABLED` (`1` once push is set up).
 
 ## Hosting the server
 
@@ -112,7 +112,7 @@ These are the parts of the store rules this app is most likely to be judged on.
 - **Payments**: gems are free today. If gems, energy or photos are ever sold, the apps must use Apple
   In-App Purchase and Google Play Billing. Offer cards with coupon codes for outside shops should
   not link to buying digital goods outside the app.
-- **Privacy**: `public/privacy.html` and `public/terms.html` are drafts with placeholders. The iOS
+- **Privacy**: Check the operator, contact address, Google Cloud hosting and effective date in `public/privacy.html` and `public/terms.html` against the deployed service. The iOS
   privacy manifest (`ios/App/App/PrivacyInfo.xcprivacy`) declares chat content, audio, photos and a
   name, user id, game content, all linked to the person's id and none used for tracking. The App Store privacy labels and Play data safety form should
   match it.

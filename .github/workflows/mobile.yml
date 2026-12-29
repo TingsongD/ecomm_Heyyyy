@@ -45,15 +45,9 @@ jobs:
           cache: npm
       - name: Validate the API address before signing mobile apps
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
-        run: |
-          node <<'NODE'
-          const api = new URL(process.env.VITE_API_BASE);
-          const host = api.hostname.replace(/\.$/, '');
-          if (api.protocol !== 'https:' || /(^|\.)localhost$|^127\.|^0\.0\.0\.0$|^\[::1?\]$/.test(host) ||
-              api.username || api.password || api.search || api.hash) {
-            throw new Error('Set API_BASE to the deployed HTTPS server before signing.');
-          }
-          NODE
+        env:
+          RELEASE_API_ORIGIN: ${{ vars.RELEASE_API_ORIGIN }}
+        run: node scripts/check-release.mjs
       - run: npm ci
       - run: npm test
       - run: npm run build:app
@@ -89,11 +83,13 @@ jobs:
       - run: npm ci
       - name: Build the web app into the Android project
         run: npm run build:app && npx cap sync android
-      - name: Add Firebase config for push (only if the secret is set)
+      - name: Configure Android push
+        if: env.VITE_PUSH == '1'
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then echo "$GOOGLE_SERVICES_JSON" > android/app/google-services.json; fi
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then echo "::error::Set GOOGLE_SERVICES_JSON or disable PUSH_ENABLED"; exit 1; fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
       # The release build is the one people install: smaller, and with unused code removed. Building it here too means
       # a problem with it shows up on the pull request and not on the day of a store upload.
       - name: Build debug APK and an unsigned release
@@ -153,6 +149,7 @@ jobs:
       - name: Build the website for the server, and a test app that talks to it
         env:
           VITE_API_BASE: http://localhost:3000
+          VITE_PUSH: "0"
           ANDROID_KEYSTORE_PASSWORD: smoke-test
           ANDROID_KEY_ALIAS: smoke
           ANDROID_KEY_PASSWORD: smoke-test
@@ -215,6 +212,7 @@ jobs:
       - name: Build the website for the server, and a test app that talks to it
         env:
           VITE_API_BASE: http://localhost:3000
+          VITE_PUSH: "0"
         run: |
           npm run build && mv dist "$RUNNER_TEMP/site"
           npm run build:app && npx cap sync ios

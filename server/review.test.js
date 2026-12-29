@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import { openDb } from './db.js';
 import { createApp, RULES } from './app.js';
@@ -11,14 +12,14 @@ async function client(ai = null) {
   const base = `http://localhost:${server.address().port}`;
   const session = () => {
     let cookie = '';
-    return async (method, url, body) => {
+    return playerClient(async (method, url, body) => {
       const res = await fetch(base + url, {
         method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined,
       });
       const set = res.headers.get('set-cookie');
       if (set) cookie = set.split(';')[0];
       return { status: res.status, headers: res.headers, body: await res.json().catch(() => ({})) };
-    };
+    });
   };
   return { session, db, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
 }

@@ -1,6 +1,6 @@
 // Scripted reply engine. Each character has its own lines; shared pools cover common intents.
 // If OPENAI_API_KEY is set, free-text replies are written by a model instead (see ai.js).
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CRISIS_LINES } from './support.js';
 export { isCrisis } from './support.js';
 import { byId } from './characters.js';
@@ -101,7 +101,6 @@ export function detectIntent(text) {
 export function planReply(characterId, state, { text, choiceId, name, level = 0 }) {
   const c = byId[characterId];
   state.used ||= [];
-  state.userCount = (state.userCount || 0) + 1;
   state.promptIdx ||= 0;
   const out = [];
   let delta = 1;
@@ -171,21 +170,21 @@ export function planReply(characterId, state, { text, choiceId, name, level = 0 
     const repeated = !phrase || phrase === state.said || recent.includes(key);
     state.recent = [key, ...recent.filter((k) => k !== key)].slice(0, 32);
     delete state.said;
-    if (repeated && delta >= 0) return { messages: out, delta: 0, repeated: true };
+    if (repeated) return { messages: out, delta: Math.min(delta, 0), repeated: true };
   }
 
   // Beats layered on top of the direct reply.
-  const n = state.userCount;
+  const n = state.userCount = (state.userCount || 0) + 1;
   if (n >= 4 && !state.postcardSent && delta >= 0) {
     state.postcardSent = true;
     out.push({ kind: 'postcard', text: c.postcard.caption, meta: { scene: c.postcard.scene, locked: true } });
   } else if (n % 3 === 0 && state.promptIdx < c.prompts.length && delta >= 0) {
     const idx = state.promptIdx++;
-    state.pending = { prompt: idx };
+    state.pending = { prompt: idx, id: randomUUID() };
     out.push({
       kind: 'text',
       text: c.prompts[idx].q,
-      meta: { choices: c.prompts[idx].choices.map((ch, i) => ({ id: i, text: ch.text })) },
+      meta: { choices: c.prompts[idx].choices.map((ch, i) => ({ id: `${state.pending.id}.${i}`, text: ch.text })) },
     });
   } else if (!choice && delta > 0 && n % 2 === 0) {
     const unused = c.questions.filter((q) => !state.used.includes(q));

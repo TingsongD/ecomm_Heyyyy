@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { openDb } from './db.js';
@@ -14,7 +15,7 @@ async function appClient({ ai = null, push = null } = {}) {
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let token = '';
-  const call = async (method, url, body, headers = {}) => {
+  const call = playerClient(async (method, url, body, headers = {}) => {
     const res = await fetch(base + url, {
       method,
       headers: { 'Content-Type': 'application/json', Origin: 'capacitor://localhost', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
@@ -23,7 +24,7 @@ async function appClient({ ai = null, push = null } = {}) {
     const t = res.headers.get('x-wl-token');
     if (t) token = t;
     return { status: res.status, headers: res.headers, body: await res.json().catch(() => ({})) };
-  };
+  });
   return { call, db, base, token: () => token, close: () => { server.close(); server.closeAllConnections(); } };
 }
 
@@ -51,9 +52,10 @@ test('the apps sign in with a token header, and only app origins get CORS', asyn
     const again = await c.call('GET', '/api/me');
     assert.equal(again.body.me.name, 'Kai', 'the same person on the next call');
     assert.equal(again.headers.get('x-wl-token'), null, 'no new token once signed in');
-    // A made-up token makes a new person rather than reaching someone else.
+    // Stale credentials must never replace a working profile.
     const stranger = await c.call('GET', '/api/me', undefined, { Authorization: `Bearer ${'0'.repeat(32)}` });
-    assert.equal(stranger.body.me.onboarded, false);
+    assert.equal(stranger.status, 401);
+    assert.equal(stranger.headers.get('x-wl-token'), null);
   } finally { c.close(); }
 });
 

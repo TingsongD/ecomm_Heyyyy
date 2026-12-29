@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import { openDb } from './db.js';
 import { createApp, RULES } from './app.js';
@@ -11,14 +12,14 @@ async function client(pace = 0, ai = null) {
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
-  const call = async (method, url, body) => {
+  const call = playerClient(async (method, url, body) => {
     const res = await fetch(base + url, {
       method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined,
     });
     const set = res.headers.get('set-cookie');
     if (set) cookie = set.split(';')[0];
     return { status: res.status, body: await res.json() };
-  };
+  });
   return { call, db, base, cookie: () => cookie, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
 }
 const settle = () => new Promise((r) => setTimeout(r, 60));
@@ -78,27 +79,27 @@ test('swipe, chat, energy, unlock and date flow', async () => {
     assert.ok(!chat.messages.some((m) => m.meta.choices), 'answering in free text retires the choices');
     const card = chat.messages.find((m) => m.kind === 'postcard');
     assert.equal(card.text, '', 'locked postcards hide their caption');
-    const unlocked = await call('POST', `/api/messages/${card.id}/unlock`);
+    const unlocked = await call('POST', `/api/messages/${card.id}/unlock`, { cost: card.meta.cost });
     assert.equal(unlocked.body.wallet.gems, RULES.startGems - RULES.unlockCost + RULES.levelUpGems * chat.match.level.level);
     assert.ok(unlocked.body.message.text.length > 0);
 
-    assert.equal((await call('POST', `/api/date/${match.id}/start`)).status, chat.match.level.level >= 2 ? 200 : 403);
+    assert.equal((await call('POST', `/api/date/${match.id}/start`, { completed: 0, energy: RULES.dateEnergy, cost: 0 })).status, chat.match.level.level >= 2 ? 200 : 403);
     assert.equal((await call('POST', '/api/gems/claim')).status, 200);
     assert.equal((await call('POST', '/api/gems/claim')).status, 409);
-    assert.equal((await call('POST', '/api/energy/refill')).body.wallet.energy, RULES.maxEnergy);
+    assert.equal((await call('POST', '/api/energy/refill', { cost: RULES.refillCost })).body.wallet.energy, RULES.maxEnergy);
   } finally { close(); }
 });
 
 test('rudeness ends a chat and gems rekindle it', async () => {
   const { call, close } = await client();
   try {
-    await call('GET', '/api/me');
+    await call('POST', '/api/onboarding', { name: 'Sam' });
     const match = (await call('POST', '/api/swipe', { characterId: 'dax', like: true })).body.match;
     await settle();
     for (let i = 0; i < 3; i++) { await call('POST', `/api/chat/${match.id}/send`, { text: 'you are boring' }); await settle(); }
     assert.equal((await call('GET', '/api/matches')).body.matches[0].ended, true);
     assert.equal((await call('POST', `/api/chat/${match.id}/send`, { text: 'hi' })).status, 409);
-    assert.equal((await call('POST', `/api/chat/${match.id}/rekindle`)).body.match.ended, false);
+    assert.equal((await call('POST', `/api/chat/${match.id}/rekindle`, { cost: RULES.rekindleCost })).body.match.ended, false);
   } finally { close(); }
 });
 
@@ -161,7 +162,7 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     assert.equal((await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 })).status, 403);
     assert.equal((await t.call('POST', `/api/date/${match.id}/start`, { resume: true })).status, 409);
     t.db.prepare('UPDATE matches SET score = 60 WHERE id = ?').run(match.id);
-    const started = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 });
+    const started = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1, completed: 0, energy: RULES.dateEnergy, cost: RULES.secondDateGems });
     assert.equal(started.status, 200);
     assert.equal(started.body.wallet.gems, RULES.startGems - RULES.secondDateGems);
     assert.equal(started.body.wallet.energy, RULES.maxEnergy - RULES.dateEnergy);
@@ -178,7 +179,7 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     assert.ok(after.some((m) => m.sender === 'character' && m.id > d.messages[0].id), 'the character mentions the date');
     // A replay costs energy but no gems and adds no points.
     const gems = (await t.call('GET', '/api/me')).body.me.wallet.gems;
-    const replay = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 });
+    const replay = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1, completed: 1, energy: RULES.dateEnergy, cost: 0 });
     assert.equal(replay.body.wallet.gems, gems);
     d = replay.body;
     while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: d.date.scene.choices[0].id })).body;
@@ -190,14 +191,14 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     const keepsake = (await t.call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'postcard').pop();
     assert.equal(keepsake.meta.cost, RULES.keepsakeCost);
     const before = (await t.call('GET', '/api/me')).body.me.wallet.gems;
-    const opened = await t.call('POST', `/api/messages/${keepsake.id}/unlock`);
+    const opened = await t.call('POST', `/api/messages/${keepsake.id}/unlock`, { cost: keepsake.meta.cost });
     assert.equal(opened.body.wallet.gems, before - RULES.keepsakeCost);
     assert.ok(opened.body.message.text.length > 10);
 
     // A configured zero must not fall back to the default price.
     const free = t.db.prepare("INSERT INTO messages (match_id, sender, kind, text, meta, created_at) VALUES (?, 'character', 'postcard', 'free', ?, 0)")
       .run(match.id, JSON.stringify({ locked: true, cost: 0 }));
-    const freeUnlock = await t.call('POST', `/api/messages/${free.lastInsertRowid}/unlock`);
+    const freeUnlock = await t.call('POST', `/api/messages/${free.lastInsertRowid}/unlock`, { cost: 0 });
     assert.equal(freeUnlock.body.wallet.gems, opened.body.wallet.gems);
   } finally { t.close(); }
 });
@@ -221,7 +222,7 @@ test('a picture can be sent without a model and is only served to its owner', as
   assert.equal(own.status, 200);
   assert.equal(own.headers.get('content-type'), 'image/png');
   // A different browser has no such picture.
-  assert.equal((await fetch(c.base + url)).status, 404);
+  assert.equal((await fetch(c.base + url)).status, 401);
   c.close();
 });
 

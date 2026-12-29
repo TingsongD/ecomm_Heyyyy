@@ -93,12 +93,14 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     next();
   });
   // For the host's health check. It touches the database but, unlike /api, makes no player.
-  app.get('/healthz', (req, res) => { q('SELECT 1').get(); res.json({ ok: true }); });
+  app.get('/healthz', (req, res) => { q('SELECT 1').get(); res.set('X-Wavelength-Service', 'api-v1').json({ ok: true }); });
   // Everything with text in it goes out compressed, except the live event stream, which must not wait for a full buffer.
   app.use(compression({ threshold: 1024, filter: (req, res) => !/event-stream/.test(String(res.getHeader('Content-Type'))) && compression.filter(req, res) }));
   app.use('/admin-api', (req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
   // The admin can switch the model off; replies are then scripted.
   let ai = baseAi;
+  const provider = baseAi ? (baseAi.provider || 'OpenAI') : null;
+  const termsVersion = '2026-12-28';
   // Only sending a message carries a picture, so only that route takes a large body.
   app.use('/api/chat/:id/send', express.json({ limit: '3mb' }));
   // An offer can carry a pool of up to 5,000 pasted codes, which does not fit the usual limit.
@@ -120,9 +122,15 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
 
   const q = prepared(db);
   const now = () => Date.now();
+  // A different destination requires a new consent decision, including after a restart.
+  q('UPDATE users SET ai_ok=0, ai_epoch=ai_epoch+1, ai_provider=NULL WHERE ai_ok=1 AND ai_provider IS NOT ?').run(provider);
 
   const { pickOffer, grantOffer, markCopied } = setupAdmin(app, db, {
-    RULES, password: adminPassword, hasAi: !!baseAi, getAi: () => ai, setAi: (on) => { ai = on ? baseAi : null; },
+    RULES, password: adminPassword, hasAi: !!baseAi, getAi: () => ai, setAi: (on) => {
+      if (!on && ai) db.exec('UPDATE users SET ai_epoch = ai_epoch+1 WHERE ai_ok=1');
+      ai = on ? baseAi : null;
+      for (const id of streams.keys()) emit(id, 'settings', {});
+    },
   });
 
   // --- users -----------------------------------------------------------
@@ -167,10 +175,14 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     res.set('Cache-Control', 'private, no-store');
     const cookie = /(?:^|;\s*)wl_uid=([a-f0-9]{32})(?:;|$)/.exec(req.headers.cookie || '');
     const token = bearer(req) || cookie?.[1];
-    const session = sessionFor(db, token, req.method === 'GET' && req.path === '/me');
+    const startup = req.method === 'GET' && req.path === '/me';
+    const session = sessionFor(db, token, startup);
     let replacement = session?.replacement;
     let user = session && getUser(session.id);
     if (!user) {
+      const supplied = req.headers.authorization || /(?:^|;\s*)wl_uid=/.test(req.headers.cookie || '');
+      const fresh = req.method === 'POST' && req.path === '/session/new' && req.body.confirm === true;
+      if (!fresh && (!startup || supplied)) return res.status(401).json({ error: 'Session unavailable. Reload to reconnect.' });
       const hourAgo = now() - 3600000;
       for (const [k, v] of newUsers) if (!v.some((t) => t > hourAgo)) newUsers.delete(k);
       const from = network(req.ip || req.socket.remoteAddress || '');
@@ -193,27 +205,64 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     next();
   });
 
+  const accepted = (u) => !!u.name && !!u.adult_confirmed_at && u.terms_version === termsVersion;
   const me = (user) => ({
+    playerId: user.id,
     name: user.name,
-    aiOk: !!user.ai_ok,
+    provider, termsVersion, aiEpoch: user.ai_epoch,
+    aiAvailable: !!ai, voiceAvailable: !!ai?.transcribe,
+    aiOk: !!user.ai_ok && user.ai_provider === provider,
     interests: JSON.parse(user.interests),
-    onboarded: !!user.name,
+    onboarded: accepted(user),
     wallet: wallet(user),
   });
 
-  app.get('/api/me', (req, res) => {
+  app.get(['/api/me', '/api/profile'], (req, res) => {
     res.json({ me: me(req.user), interests: INTERESTS, levels: LEVELS, rules: RULES, characters: CHARACTERS.filter((c) => !c.hidden).length });
   });
 
+  app.post('/api/session/new', (req, res) => res.json({ ok: true }));
+
+  const canEnable = (body) => ai && body.provider === provider;
+  const stale = (res) => res.status(409).json({ error: 'Settings have changed. Refresh and confirm again.' });
   app.post('/api/onboarding', (req, res) => {
     const name = str(req.body.name, 30);
     if (!name) return res.status(400).json({ error: 'Tell us what to call you.' });
+    if (req.body.adult !== true || req.body.termsVersion !== termsVersion) {
+      return res.status(400).json({ error: 'Confirm your age and accept the current terms.' });
+    }
+    if ((accepted(req.user) || req.body.aiOk === true) && req.body.aiEpoch !== req.user.ai_epoch) return stale(res);
+    if (req.body.aiOk === true && !canEnable(req.body)) return stale(res);
     const interests = (Array.isArray(req.body.interests) ? req.body.interests : []).filter((i) => INTERESTS.includes(i));
     transact(db, () => {
-      q('UPDATE users SET name = ?, interests = ? WHERE id = ?').run(name, JSON.stringify(interests), req.user.id);
-      setConsent(db, req.user.id, req.body.aiOk);
+      q('UPDATE users SET name = ?, interests = ?, terms_version = ?, adult_confirmed_at = ? WHERE id = ?')
+        .run(name, JSON.stringify(interests), termsVersion, now(), req.user.id);
+      setConsent(db, req.user.id, req.body.aiOk === true, provider);
     });
-    res.json({ me: me(getUser(req.user.id)) });
+    const updated = me(getUser(req.user.id));
+    emit(req.user.id, 'settings', { aiEpoch: updated.aiEpoch });
+    res.json({ me: updated });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (accepted(req.user) || (req.method === 'DELETE' && req.path === '/me')) return next();
+    return res.status(403).json({ error: 'Complete onboarding first.' });
+  });
+
+  app.post('/api/settings', (req, res) => {
+    if (typeof req.body.aiOk !== 'boolean') return res.status(400).json({ error: 'Choose on or off.' });
+    if (req.body.aiEpoch !== req.user.ai_epoch || (req.body.aiOk && !canEnable(req.body))) return stale(res);
+    setConsent(db, req.user.id, req.body.aiOk, provider);
+    const updated = me(getUser(req.user.id));
+    emit(req.user.id, 'settings', { aiEpoch: updated.aiEpoch });
+    res.json({ me: updated, aiOk: updated.aiOk });
+  });
+
+  app.get('/api/gifts', (req, res) => {
+    const rows = q(`SELECT g.offer_id, g.code, g.details, g.at, o.title, o.kind FROM offer_grants g
+      LEFT JOIN offers o ON g.offer_id=o.id WHERE g.user_id=? AND g.code IS NOT NULL ORDER BY g.at DESC`).all(req.user.id);
+    res.json({ gifts: rows.map((g) => ({ offerId: g.offer_id, title: g.title || 'Saved code', kind: g.kind,
+      ...JSON.parse(g.details || '{}'), code: g.code, at: g.at })) });
   });
 
   app.post('/api/reset', (req, res) => {
@@ -246,9 +295,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   });
 
   app.post('/api/energy/refill', (req, res) => {
+    if (req.body.cost !== RULES.refillCost) return stale(res);
     if (req.user.energy >= RULES.maxEnergy) return res.status(409).json({ error: 'Energy is already full.' });
-    if (!spendGems(req.user, RULES.refillCost)) return res.status(402).json({ error: 'Not enough gems.' });
-    q('UPDATE users SET energy = ?, energy_at = ? WHERE id = ?').run(RULES.maxEnergy, now(), req.user.id);
+    const paid = q(`UPDATE users SET gems = gems - ?, energy = ?, energy_at = ?
+      WHERE id = ? AND gems >= ? AND energy < ?`).run(RULES.refillCost, RULES.maxEnergy, now(), req.user.id, RULES.refillCost, RULES.maxEnergy);
+    if (!paid.changes) return res.status(402).json({ error: 'Not enough gems.' });
     res.json({ wallet: wallet(getUser(req.user.id)) });
   });
 
@@ -466,6 +517,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   // Matches with a reply still being delivered; no new message is accepted until it finishes.
   const replying = new Set();
   const timers = new Set();
+  let closing = false;
   // A failure in a delayed step is logged. Left alone it would stop the server for everyone.
   const later = (fn, ms) => {
     const t = setTimeout(() => {
@@ -478,8 +530,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   const matchRow = (id) => q('SELECT * FROM matches WHERE id = ?').get(id);
 
   // What is still to be said is kept in the database until it is, so a restart or a deploy loses no reply.
-  const keepPending = (matchId, messages, delta, epoch) => q('INSERT OR REPLACE INTO pending_replies (match_id, messages, delta, at, ai_epoch) VALUES (?, ?, ?, ?, ?)')
-    .run(matchId, JSON.stringify(messages), delta, now(), epoch);
+  const keepPending = (matchId, messages, delta, epoch, paid = null) => q(`INSERT INTO pending_replies
+    (match_id, messages, delta, at, ai_epoch, paid) VALUES (?, ?, ?, ?, ?, COALESCE(?, 0))
+    ON CONFLICT(match_id) DO UPDATE SET messages=excluded.messages, delta=excluded.delta, at=excluded.at,
+    ai_epoch=excluded.ai_epoch, paid=COALESCE(?, pending_replies.paid)`)
+    .run(matchId, JSON.stringify(messages), delta, now(), epoch, paid, paid);
   const dropPending = (matchId) => q('DELETE FROM pending_replies WHERE match_id = ?').run(matchId);
 
   const markSeen = (matchId, userId) => {
@@ -490,8 +545,58 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   const consentCurrent = (userId, epoch) => epoch != null && !!ai &&
     !!q('SELECT 1 FROM users WHERE id = ? AND ai_ok = 1 AND ai_epoch = ?').get(userId, epoch);
 
-  /** Makes the picture or recording a message asks for. The model can be switched off meanwhile; that counts as a failure. */
-  const produce = async (msg, characterId) => (msg.make === 'speak' ? ai?.speak(characterId, msg.text) : ai?.picture(characterId, msg.prompt));
+  const produce = async (msg, characterId, allowed) => (msg.make === 'speak'
+    ? ai?.speak(characterId, msg.text, allowed) : ai?.picture(characterId, msg.prompt, allowed));
+
+  // Queue the first-date event durably, even if a different reply is in progress.
+  function nextDate(id) {
+    if (closing || replying.has(id)) return;
+    const row = q('SELECT * FROM date_followups WHERE match_id=? ORDER BY id LIMIT 1').get(id);
+    if (!row) return;
+    const m = matchRow(id);
+    if (!m || m.ended) {
+      q('DELETE FROM date_followups WHERE match_id=?').run(id);
+      return;
+    }
+    if (JSON.parse(m.state).care > 0) return;
+    const messages = JSON.parse(row.messages);
+    transact(db, () => {
+      keepPending(id, messages, 0, null, 0);
+      q('DELETE FROM date_followups WHERE id=?').run(row.id);
+    });
+    deliver(id, messages, 0, { lead: 2500 });
+  }
+
+  const failures = new Map();
+  function recover(id, error) {
+    if (closing) return;
+    console.error('Reply delivery interrupted:', error.message);
+    replying.add(id);
+    const attempt = (failures.get(id) || 0) + 1;
+    failures.set(id, attempt);
+    later(() => {
+      try {
+        const pending = q('SELECT * FROM pending_replies WHERE match_id=?').get(id);
+        const m = matchRow(id);
+        if (pending && m && attempt <= 3) {
+          return deliver(id, JSON.parse(pending.messages), pending.delta, { lead: 0, epoch: pending.ai_epoch });
+        }
+        if (pending && m) {
+          const note = transact(db, () => {
+            if (pending.paid) q('UPDATE users SET energy = MIN(?, energy + 1) WHERE id=?').run(RULES.maxEnergy, m.user_id);
+            dropPending(id);
+            return insertMessage(id, 'system', 'system', pending.paid
+              ? 'The reply could not be delivered. Your energy has been returned.' : 'A reply could not be delivered.');
+          });
+          emit(m.user_id, 'new_message', { matchId: id, messages: [msgView(note)], match: { ...matchView(m), replying: false }, delta: 0 });
+          if (pending.paid) pushWallet(m.user_id);
+        }
+        failures.delete(id);
+        replying.delete(id);
+        nextDate(id);
+      } catch (e) { recover(id, e); }
+    }, Math.min(30000, 200 * 2 ** Math.min(attempt - 1, 8)));
+  }
 
   /**
    * Sends the character's messages one at a time with a typing indicator before each.
@@ -500,7 +605,12 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
    */
   function deliver(matchId, messages, delta, { lead = 700, spent = 0, epoch = null, urgent = false } = {}) {
     const match = matchRow(matchId);
-    const stop = () => { replying.delete(matchId); dropPending(matchId); };
+    const stop = () => {
+      dropPending(matchId);
+      failures.delete(matchId);
+      replying.delete(matchId);
+      nextDate(matchId);
+    };
     if (!match || !messages.length) return stop();
     const { user_id: userId, character_id: characterId } = match;
     replying.add(matchId);
@@ -515,10 +625,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       return wait;
     };
     const guard = (fn) => (...args) => {
-      try { return fn(...args); } catch (e) {
-        console.error('Delivering a reply failed:', e);
-        try { stop(); } catch { replying.delete(matchId); }
-      }
+      if (closing) return;
+      try { return fn(...args); } catch (e) { recover(matchId, e); }
     };
     /** Nothing else is coming, so the browser stops showing them as typing. */
     const quiet = () => {
@@ -533,12 +641,18 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const step = guard(() => {
       if (!matchRow(matchId)) return stop();
       const msg = messages[i];
+      if (msg.kind === 'skip') return skip();
       const eta = pause(msg.make === 'picture' ? 20000 : typingEta(msg.text), 400);
       showTyping(matchId, userId, eta);
       // A picture or recording takes as long as the model does.
       if (msg.make) {
-        if (!consentCurrent(userId, epoch)) return land(null);
-        return produce(msg, characterId).catch(() => null).then(land);
+        const allowed = () => !closing && consentCurrent(userId, epoch) && !!matchRow(matchId);
+        if (!allowed()) return land(null);
+        // Persist a safe fallback *before* crossing the provider boundary.
+        // An interruption can lose the media but never repeats the paid request.
+        const fallback = msg.make === 'speak' ? { kind: 'text', text: msg.text } : { kind: 'skip', text: '' };
+        keepPending(matchId, [fallback, ...messages.slice(i + 1)], i === 0 ? delta : 0, epoch);
+        return produce(msg, characterId, allowed).catch(() => null).then(land);
       }
       return later(land, eta);
     });
@@ -553,9 +667,9 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       transact(db, () => {
         if (msg.kind === 'offer') {
           // An offer that ran out while the character was typing is not sent.
-          const code = grantOffer(msg.meta.offerId, userId, matchId, m.character_id, levelFor(m.score).level, msg.meta.kind);
-          if (!code) return;
-          msg.meta = { ...msg.meta, code };
+          const grant = grantOffer(msg.meta, userId, matchId, m.character_id, levelFor(m.score).level);
+          if (!grant) return;
+          msg.meta = grant;
         }
         const row = insertMessage(matchId, 'character', msg.make === 'speak' && !made ? 'text' : msg.kind, msg.text,
           made ? { media: saveMedia(userId, made.mime, made.data) } : msg.meta || {}, epoch);
@@ -570,7 +684,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
           // The chat ended before the postcard went out, so it can be sent again later.
           q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(fresh.state), postcardSent: false }), matchId);
         }
-        if (i + 1 < messages.length && !fresh.ended) keepPending(matchId, messages.slice(i + 1), 0, epoch); else dropPending(matchId);
+        if (i + 1 < messages.length && !fresh.ended) keepPending(matchId, messages.slice(i + 1), 0, epoch, 0); else dropPending(matchId);
         sent = { rows: [row, ...notes.map((n) => insertMessage(matchId, 'system', 'system', n))], notes, ended: !!fresh.ended };
       });
       if (!sent) return skip();
@@ -625,7 +739,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       if (!data || !data.length) return res.status(400).json({ error: 'That recording could not be read.' });
       if (data.length > RULES.maxVoiceBytes) return res.status(413).json({ error: 'That recording is too long.' });
       if (!ai) return res.status(503).json({ error: 'Voice messages need the AI model, which is switched off.' });
-      if (!req.user.ai_ok) return res.status(403).json({ error: 'Voice messages need AI replies, which are off in your settings.' });
+      if (req.body.aiEpoch !== req.user.ai_epoch || !req.user.ai_ok) return res.status(403).json({ error: 'Voice messages need AI replies, which are off in your settings.' });
       if (before.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
       if (replying.has(before.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
       if (JSON.parse(before.state).care > 0) return res.status(409).json({ error: 'Please send text for now.' });
@@ -635,7 +749,11 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       const listeningEpoch = req.user.ai_epoch;
       replying.add(before.id);
       let heard = null;
-      try { heard = await ai.transcribe(found[1], data); } finally { replying.delete(before.id); }
+      try { heard = await ai.transcribe(found[1], data); } finally {
+        replying.delete(before.id);
+        if (!closing) later(() => nextDate(before.id), 0);
+      }
+      if (closing) return res.sendStatus(503);
       req.user = getUser(req.user.id);
       if (!req.user) return res.status(404).json({ error: 'No such chat.' });
       if (!consentCurrent(req.user.id, listeningEpoch)) return res.status(403).json({ error: 'Your AI settings changed. Please try again.' });
@@ -655,11 +773,18 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     }
     const m = voice ? ownMatch(req, res) : before;
     if (!m) return;
-    if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
+    if (m.ended && !isCrisis(str(req.body.text, 500)) && !JSON.parse(m.state).care) {
+      return res.status(409).json({ error: 'This chat has gone quiet.' });
+    }
     if (replying.has(m.id)) return res.status(409).json({ error: 'Wait for the reply first.' });
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
-    const choiceId = Number.isInteger(chosen) ? chosen : null;
+    let choiceId = null;
+    if (chosen != null) {
+      const pending = state.pending;
+      choiceId = pending?.id ? c.prompts[pending.prompt]?.choices.findIndex((_, i) => chosen === `${pending.id}.${i}`) : -1;
+      if (choiceId == null || choiceId < 0) return res.status(409).json({ error: 'That prompt has changed. Choose again.' });
+    }
     let text = voice ? voice.text : str(req.body.text, 500);
     if (choiceId != null) {
       const ch = state.pending && c.prompts[state.pending.prompt]?.choices[choiceId];
@@ -677,6 +802,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (!text && !image && !voice) return res.status(400).json({ error: 'Write something first.' });
     const crisis = choiceId == null && isCrisis(text);
     const support = crisis || state.care > 0;
+    if (m.ended && !support) return res.status(409).json({ error: 'This chat has gone quiet.' });
     if (req.user.energy < 1 && !support) return res.status(402).json({ error: 'Out of energy.' });
     // Support is a free text conversation, never a way to upload unmetered media.
     if (support && image) {
@@ -684,7 +810,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       image = null;
     }
     const level = levelFor(m.score);
-    const epoch = !support && ai && req.user.ai_ok ? req.user.ai_epoch : null;
+    // A draft queued in an earlier opt-in period must never be upgraded to AI.
+    const epoch = !support && ai && req.user.ai_ok && req.body.aiEpoch === req.user.ai_epoch ? req.user.ai_epoch : null;
     const usesAi = choiceId == null && epoch != null;
     const plan = crisis ? planCrisis(state)
       : planReply(c.id, state, { text: text || 'Here’s a picture.', choiceId, name: req.user.name, level: level.level });
@@ -697,6 +824,9 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
         { kind: 'postcard', text: k.caption, meta: { scene: k.scene, locked: true, cost: RULES.keepsakeCost } });
     }
 
+    for (const msg of plan.messages) {
+      if (msg.kind === 'postcard' && msg.meta.locked) msg.meta.cost ??= RULES.unlockCost;
+    }
     const mine = transact(db, () => {
       // Asking for help is never paid for.
       if (!support) spendEnergy(req.user);
@@ -709,7 +839,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       }
       q('UPDATE matches SET state = ? WHERE id = ?').run(JSON.stringify(state), m.id);
       // The scripted answer is saved with the message, so there is one to give even if the server stops while the model writes.
-      keepPending(m.id, plan.messages, plan.delta, epoch);
+      keepPending(m.id, plan.messages, plan.delta, epoch, Number(!support));
       const attachment = image || voice;
       const attachmentMeta = attachment ? { media: saveMedia(req.user.id, attachment.mime, attachment.data) } : {};
       const message = insertMessage(m.id, 'user', image ? 'image' : voice ? 'voice' : 'text', text, attachmentMeta, epoch);
@@ -725,24 +855,24 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     try {
       if (!support && !plan.repeated) offer = giftFor(m, c, plan, text, level.level);
       // They read it and start typing while the model writes, instead of after it.
-      if (usesAi && (image || detectIntent(text) !== 'rude') && takeAi(req.user.id)) {
+      if (usesAi && detectIntent(text) !== 'rude' && takeAi(req.user.id)) {
         const cue = later(() => {
           if (!replying.has(m.id) || !matchRow(m.id)) return;
           markSeen(m.id, req.user.id);
           showTyping(m.id, req.user.id, 20000);
         }, 700 * pace);
-        try { await writeReply(req.user, m, c, plan, { text, voice: !!voice, offer, level }); } finally { clearTimeout(cue); timers.delete(cue); }
+        try { await writeReply(req.user, m, c, plan, { text, voice: !!voice, level }); } finally { clearTimeout(cue); timers.delete(cue); }
       }
     } catch (e) {
       console.error('Reply failed, using the scripted one:', e);
       plan.messages = plan.messages.filter((x) => !x.make);
     }
-    if (offer) plan.messages.push(offer);
+    if (closing) return;
+    if (offer && plan.delta >= 0 && (offer.meta.trigger !== 'chat' || plan.delta > 0)) plan.messages.push(offer);
     try {
       deliver(m.id, plan.messages, plan.delta, { spent: now() - began, epoch, urgent: support });
     } catch (e) {
-      console.error('Delivering a reply failed:', e);
-      replying.delete(m.id);
+      recover(m.id, e);
     }
   }));
 
@@ -755,7 +885,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   }
 
   /** Has the model write the reply and puts it in the plan in place of the scripted one. */
-  async function writeReply(user, m, c, plan, { text, voice, offer, level }) {
+  async function writeReply(user, m, c, plan, { text, voice, level }) {
     const rows = q("SELECT * FROM messages WHERE match_id = ? AND ai_epoch = ? AND kind IN ('text', 'image', 'voice') ORDER BY id DESC LIMIT 12").all(m.id, user.ai_epoch).reverse();
     // Their own messages since their last picture; none in view counts as long enough ago.
     const lastPic = rows.findLastIndex((x) => x.sender === 'character' && x.kind === 'image');
@@ -775,16 +905,16 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const mayPhoto = !!reservation;
     let written;
     try {
-      written = await ai?.reply(c.id, history, { levelName: level.name, userName: user.name, mayPhoto, offer: offer?.meta });
+      written = await ai?.reply(c.id, history, { levelName: level.name, userName: user.name, mayPhoto });
     } finally {
-      if (mayPhoto && (!written?.photo || !consentCurrent(user.id, user.ai_epoch))) {
+      if (!closing && mayPhoto && (!written?.photo || !consentCurrent(user.id, user.ai_epoch))) {
         q('DELETE FROM picture_log WHERE rowid = ? AND user_id = ?').run(reservation, user.id);
       }
     }
-    if (!written || !consentCurrent(user.id, user.ai_epoch)) return;
+    if (closing || !written || !consentCurrent(user.id, user.ai_epoch)) return;
     // The model says how the message landed, so the relationship follows the conversation, not keywords.
     // Repeating yourself still earns nothing, and the scripted rudeness check still applies.
-    if (Number.isInteger(written.mood) && plan.delta !== 0) plan.delta = Math.max(-4, Math.min(3, written.mood));
+    if (Number.isInteger(written.mood) && plan.delta > 0 && !plan.repeated) plan.delta = Math.max(-4, Math.min(3, written.mood));
     // Speaking the reply is a second paid call, so it takes its own slot; with none left the reply comes as text.
     plan.messages[0] = voice && takeAi(user.id) ? { kind: 'voice', text: written.text, make: 'speak' } : { kind: 'text', text: written.text };
     if (mayPhoto && written.photo) plan.messages.splice(1, 0, { kind: 'image', text: '', make: 'picture', prompt: written.photo });
@@ -794,6 +924,8 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const m = ownMatch(req, res);
     if (!m) return;
     if (!m.ended) return res.status(409).json({ error: 'This chat is still going.' });
+    if (JSON.parse(m.state).care > 0 || replying.has(m.id)) return res.status(409).json({ error: 'Please finish the conversation first.' });
+    if (req.body.cost !== RULES.rekindleCost) return stale(res);
     const note = transact(db, () => {
       if (!spendGems(req.user, RULES.rekindleCost)) return null;
       q('UPDATE matches SET ended = 0, score = 10 WHERE id = ?').run(m.id);
@@ -811,6 +943,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     if (!row) return res.status(404).json({ error: 'No such message.' });
     const meta = JSON.parse(row.meta);
     if (!meta.locked) return res.json({ message: msgView(row), wallet: wallet(req.user) });
+    if (req.body.cost !== (meta.cost ?? RULES.unlockCost)) return stale(res);
     const paid = transact(db, () => {
       if (!spendGems(req.user, meta.cost ?? RULES.unlockCost)) return false;
       meta.locked = false;
@@ -867,6 +1000,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       if (req.user.energy < RULES.dateEnergy) return res.status(402).json({ error: 'Not enough energy.' });
       // Gems are paid once; replays cost energy only.
       const gems = doneCount(state, idx) ? 0 : dt.gems;
+      if (req.body.cost !== gems || req.body.energy !== RULES.dateEnergy || req.body.completed == null) return stale(res);
       const paid = transact(db, () => {
         if (gems && !spendGems(req.user, gems)) return false;
         q('UPDATE users SET energy = energy - ?, energy_at = ? WHERE id = ?').run(
@@ -891,6 +1025,7 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
     const c = byId[m.character_id];
     const state = JSON.parse(m.state);
     if (state.care > 0) return res.status(409).json({ error: 'Dates are paused for now.' });
+    if (m.ended) return res.status(409).json({ error: 'This chat has gone quiet.' });
     const d = state.date;
     // Clients already return the choice id verbatim. Scoping it to one scene
     // protects old app builds too, once they load or resume the date.
@@ -913,16 +1048,18 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
       if (!view.finished) return [];
       view.gained = replay ? 0 : d.gained + RULES.dateBonus;
       const notes = [`You went on a date with ${firstName(c)}: ${dt.title}.`, ...(view.gained ? applyDelta(m.id, view.gained) : [])];
+      if (!replay) {
+        const fresh = matchRow(m.id);
+        const offer = pickOffer(req.user.id, c.id, levelFor(fresh.score).level, 'date');
+        const followup = [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])];
+        q('INSERT INTO date_followups(match_id, messages) VALUES (?, ?)').run(m.id, JSON.stringify(followup));
+      }
       return notes.map((n) => insertMessage(m.id, 'system', 'system', n));
     });
     if (!systems) return res.status(409).json({ error: 'This scene has changed. Reopen the date to continue.' });
     const fresh = q('SELECT * FROM matches WHERE id = ?').get(m.id);
     res.json({ date: view, match: matchView(fresh), messages: systems.map(msgView), wallet: wallet(getUser(req.user.id)) });
-    // The character brings the date up afterwards, the first time through.
-    if (view.finished && !replay && !fresh.ended && !replying.has(m.id)) {
-      const offer = pickOffer(req.user.id, c.id, levelFor(fresh.score).level, 'date');
-      deliver(m.id, [{ kind: 'text', text: dt.after }, ...(offer ? [offer] : [])], 0, { lead: 2500 });
-    }
+    try { nextDate(m.id); } catch (e) { recover(m.id, e); }
   });
 
   // --- events ----------------------------------------------------------
@@ -951,12 +1088,39 @@ export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), admin
   if (staticDir && fs.existsSync(staticDir)) serveSite(app, staticDir);
   app.use(jsonErrors);
 
-  // Replies that were on their way when the server last stopped go out now, a few at a time.
-  q('SELECT * FROM pending_replies ORDER BY at').all().forEach((row, n) => {
-    try { deliver(row.match_id, JSON.parse(row.messages), row.delta, { lead: 700 + n * 40, epoch: row.ai_epoch }); } catch (e) { console.error('Picking up a reply failed:', e); }
+  // Legacy numeric choices have no prompt identity. Upgrade only the current
+  // prompt, including one still waiting to be delivered at shutdown.
+  transact(db, () => {
+    const legacy = q("SELECT id,state FROM matches WHERE json_type(state,'$.pending.prompt')='integer' AND json_extract(state,'$.pending.id') IS NULL").all();
+    for (const { id, state } of legacy) {
+      const data = JSON.parse(state);
+      data.pending.id = crypto.randomUUID();
+      const bind = (meta) => meta.choices.forEach((choice, i) => { choice.id = `${data.pending.id}.${i}`; });
+      const row = q("SELECT id,meta FROM messages WHERE match_id=? AND sender='character' ORDER BY id DESC LIMIT 1").get(id);
+      const meta = row && JSON.parse(row.meta);
+      if (meta?.choices) {
+        bind(meta);
+        q('UPDATE messages SET meta=? WHERE id=?').run(JSON.stringify(meta), row.id);
+      }
+      const pending = q('SELECT messages FROM pending_replies WHERE match_id=?').get(id);
+      if (pending) {
+        const list = JSON.parse(pending.messages);
+        for (const m of list) if (m.meta?.choices) bind(m.meta);
+        q('UPDATE pending_replies SET messages=? WHERE match_id=?').run(JSON.stringify(list), id);
+      }
+      q('UPDATE matches SET state=? WHERE id=?').run(JSON.stringify(data), id);
+    }
   });
 
+  // Replies that were on their way when the server last stopped go out now, a few at a time.
+  q('SELECT * FROM pending_replies ORDER BY at').all().forEach((row, n) => {
+    try { deliver(row.match_id, JSON.parse(row.messages), row.delta, { lead: 700 + n * 40, epoch: row.ai_epoch }); } catch (e) { recover(row.match_id, e); }
+  });
+
+  for (const row of q('SELECT DISTINCT match_id FROM date_followups').all()) nextDate(row.match_id);
+
   app.close = () => {
+    closing = true;
     clearInterval(tidying);
     for (const t of timers) clearTimeout(t);
     timers.clear();

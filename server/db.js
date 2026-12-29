@@ -104,7 +104,24 @@ export function openDb(file) {
         ALTER TABLE messages ADD COLUMN ai_epoch INTEGER;
         ALTER TABLE pending_replies ADD COLUMN ai_epoch INTEGER;`);
     }
-    db.exec(`CREATE TABLE IF NOT EXISTS send_receipts (
+    if (!has('users', 'terms_version')) db.exec(`
+      ALTER TABLE users ADD COLUMN terms_version TEXT;
+      ALTER TABLE users ADD COLUMN adult_confirmed_at INTEGER;
+      ALTER TABLE users ADD COLUMN ai_provider TEXT;
+      UPDATE users SET ai_ok=0, ai_epoch=ai_epoch+1;
+    `);
+    if (!has('pending_replies', 'paid')) db.exec('ALTER TABLE pending_replies ADD COLUMN paid INTEGER NOT NULL DEFAULT 0');
+    if (!has('offer_grants', 'details')) db.exec('ALTER TABLE offer_grants ADD COLUMN details TEXT');
+    if (!has('offers', 'revision')) db.exec('ALTER TABLE offers ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+    db.exec(`CREATE TABLE IF NOT EXISTS reserved_gifts (
+        code TEXT PRIMARY KEY COLLATE NOCASE
+      );
+      CREATE TABLE IF NOT EXISTS date_followups (
+        id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+        messages TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS followups_match ON date_followups(match_id, id);
+      CREATE TABLE IF NOT EXISTS send_receipts (
         match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
         request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, message_id INTEGER,
         PRIMARY KEY (match_id, request_id)

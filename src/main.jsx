@@ -3,7 +3,8 @@ import './styles.css';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
-import { isNative, loadToken, startNative } from './native.js';
+import Support from './Support.jsx';
+import { isNative, loadToken, startNative, hideSplash } from './native.js';
 
 const root = createRoot(document.getElementById('root'));
 
@@ -13,5 +14,13 @@ if (import.meta.env.MODE !== 'app' && !isNative && location.pathname.startsWith(
 } else {
   startNative();
   // The apps restore their sign-in before the first call to the server.
-  loadToken().catch(() => {}).finally(() => root.render(<App />));
+  const restore = () => loadToken().then(() => root.render(<App />)).catch(() => {
+    hideSplash();
+    root.render(<main className="onboard"><section className="onboard-card">
+      <p>Could not read your saved sign-in. Your profile has not been replaced.</p>
+      <button className="btn primary" onClick={restore}>Try again</button>
+      <Support />
+    </section></main>);
+  });
+  restore();
 }

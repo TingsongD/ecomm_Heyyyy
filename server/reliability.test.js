@@ -1,5 +1,6 @@
 // The server under bad input, restarts, slow models and long histories.
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +17,7 @@ async function client({ pace = 0, ai = null, db = openDb(':memory:'), ...rest } 
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   const session = (cookie = '') => {
-    const call = async (method, url, body, headers = {}) => {
+    const call = playerClient(async (method, url, body, headers = {}) => {
       const res = await fetch(base + url, {
         method, headers: { 'Content-Type': 'application/json', cookie, ...headers }, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
       });
@@ -26,7 +27,7 @@ async function client({ pace = 0, ai = null, db = openDb(':memory:'), ...rest } 
       let data = {};
       try { data = JSON.parse(text); } catch { data = { text }; }
       return { status: res.status, headers: res.headers, body: data };
-    };
+    });
     call.cookie = () => cookie;
     return call;
   };
@@ -98,6 +99,7 @@ test('errors come back as JSON the app can show', async () => {
     const big = await c.call('POST', '/api/onboarding', { name: 'x'.repeat(30000) });
     assert.equal(big.status, 413);
     assert.match(big.body.error, /too large/);
+    await c.call('POST', '/api/onboarding', { name: 'Ada' });
     const missing = await c.call('GET', '/api/nothing-here');
     assert.equal(missing.status, 404);
     assert.ok(missing.body.error);
@@ -290,7 +292,7 @@ test('a rekindle that cannot be paid for changes nothing', async () => {
     const match = await chat(c);
     c.db.prepare('UPDATE matches SET ended = 1, score = 0 WHERE id = ?').run(match.id);
     c.db.prepare('UPDATE users SET gems = 1').run();
-    assert.equal((await c.call('POST', `/api/chat/${match.id}/rekindle`)).status, 402);
+    assert.equal((await c.call('POST', `/api/chat/${match.id}/rekindle`, { cost: RULES.rekindleCost })).status, 402);
     const row = c.db.prepare('SELECT ended, score FROM matches WHERE id = ?').get(match.id);
     assert.deepEqual({ ...row }, { ended: 1, score: 0 });
     assert.equal(c.db.prepare('SELECT gems FROM users').get().gems, 1);
@@ -373,7 +375,8 @@ test('the website is served compressed and cached, and a missing file is missing
 test('API answers are compressed', async () => {
   const c = await client();
   try {
-    const res = await fetch(`${c.base}/api/deck`, { headers: { 'accept-encoding': 'gzip' } });
+    await c.call('POST', '/api/onboarding', { name: 'Ada' });
+    const res = await fetch(`${c.base}/api/deck`, { headers: { cookie: c.call.cookie(), 'accept-encoding': 'gzip' } });
     assert.equal(res.headers.get('content-encoding'), 'gzip');
     assert.equal((await res.json()).deck.length, CHARACTERS.length);
   } finally { c.close(); }
@@ -395,8 +398,10 @@ test('migration preserves a returning player and retires their previous credenti
     assert.match(first.headers.get('set-cookie'), /HttpOnly/);
     assert.match(first.headers.get('cache-control'), /no-store/);
     assert.notEqual(player.cookie(), cookie);
+    assert.equal(first.body.me.onboarded, false);
+    await player('POST', '/api/onboarding', { name: 'Ada' });
     assert.equal((await player('GET', '/api/matches')).body.matches.length, 1);
-    assert.equal((await c.session(cookie)('GET', '/api/me')).body.me.onboarded, false);
+    assert.equal((await c.session(cookie)('GET', '/api/me')).status, 401);
     const admin = c.session();
     await admin('POST', '/admin-api/login', { password: 'letmein' });
     const users = (await admin('GET', '/admin-api/users')).body.users;
@@ -404,7 +409,7 @@ test('migration preserves a returning player and retires their previous credenti
     assert.notEqual(users[0].id, old);
     assert.notEqual('wl_uid=' + users[0].id, player.cookie());
     assert.equal(db.prepare('SELECT user_id FROM offer_codes').get().user_id, users[0].id);
-    assert.equal((await c.session('wl_uid=' + users[0].id)('GET', '/api/me')).body.me.onboarded, false);
+    assert.equal((await c.session('wl_uid=' + users[0].id)('GET', '/api/me')).status, 401);
     await player('DELETE', '/api/me');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM player_sessions WHERE user_id=?').get(users[0].id).n, 0);
   } finally { c.close(); }
@@ -421,7 +426,7 @@ test('active sessions renew before expiry, expired ones cannot access the player
     assert.equal(renewed.headers.get('x-wl-token'), null);
     assert.ok(c.db.prepare('SELECT expires_at FROM player_sessions').get().expires_at > Date.now() + 300 * 86400000);
     c.db.exec('UPDATE player_sessions SET expires_at = 0');
-    assert.equal((await c.call('GET', '/api/me')).body.me.onboarded, false);
+    assert.equal((await c.call('GET', '/api/me')).status, 401);
   } finally { c.close(); }
 });
 
@@ -495,7 +500,7 @@ test('a repeated date choice cannot answer the next scene', async () => {
     const m = await chat(c);
     c.db.exec('UPDATE matches SET score = 70');
     const post = (op, body) => c.call('POST', `/api/date/${m.id}/${op}`, body);
-    const start = (await post('start', { idx: 0 })).body.date;
+    const start = (await post('start', { idx: 0, completed: 0, energy: RULES.dateEnergy, cost: 0 })).body.date;
     const choice = { choiceId: start.scene.choices[0].id };
     const next = (await post('choose', choice)).body.date;
     assert.equal(next.sceneIndex, 1);

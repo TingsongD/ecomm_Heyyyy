@@ -41,10 +41,31 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   if (setting('aiOff', false)) setAi(false);
 
   // --- offers the characters hand out ------------------------------------
+  // Snapshot legacy grants from the original card before reset/deletion can
+  // remove it. A later edit to the offer cannot establish what was issued.
+  transact(db, () => db.exec(`
+    UPDATE offer_grants AS g SET details = COALESCE((
+      SELECT json_remove(m.meta, '$.code') FROM messages m
+      WHERE m.match_id=g.match_id AND m.kind='offer' AND json_valid(m.meta)
+        AND json_extract(m.meta,'$.offerId')=g.offer_id
+        AND json_extract(m.meta,'$.code')=g.code COLLATE NOCASE
+      LIMIT 1), '{}')
+      WHERE details IS NULL;
+    INSERT OR IGNORE INTO reserved_gifts
+      SELECT code FROM offers WHERE kind='gift_card' AND code != '';
+    INSERT OR IGNORE INTO reserved_gifts SELECT code FROM offer_grants
+      WHERE json_extract(details,'$.kind') IS NOT 'coupon' AND code IS NOT NULL AND code != '';
+    INSERT OR IGNORE INTO reserved_gifts SELECT json_extract(meta,'$.code') FROM messages
+      WHERE kind='offer' AND json_valid(meta) AND json_extract(meta,'$.kind')='gift_card'
+        AND json_extract(meta,'$.code') IS NOT NULL;
+  `));
+  const reserved = (code) => q('SELECT 1 FROM reserved_gifts WHERE code = ?').get(code);
   // Preserve historical grants, but retire unpooled gift cards, including pending sends.
   q(`UPDATE offers SET active = 0 WHERE kind = 'gift_card' AND active = 1
      AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = offers.id)`).run();
-  const available = `p.user_id IS NULL AND NOT EXISTS (
+  const available = `p.user_id IS NULL
+    AND NOT EXISTS (SELECT 1 FROM reserved_gifts r WHERE r.code=p.code)
+    AND NOT EXISTS (
     SELECT 1 FROM offer_grants g WHERE g.code = p.code COLLATE NOCASE)`;
   const offerView = (o) => ({
     id: o.id, kind: o.kind, title: o.title, code: o.code, value: o.value, description: o.description, trigger: o.trigger,
@@ -65,45 +86,50 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
   const mayGift = (userId, characterId) =>
     q('SELECT COUNT(*) AS n FROM offer_grants WHERE user_id = ? AND character_id = ? AND at >= ?').get(userId, characterId, monthStart()).n < RULES.giftsPerMonth;
 
-  /** A chat message carrying an offer this user has not had yet, or null. It is granted when delivered. */
-  function pickOffer(userId, characterId, level, trigger) {
+  // Run the same checks at selection and inside the delivery transaction.
+  function eligible(userId, characterId, level, trigger, offerId = null) {
     if (level < RULES.giftMinLevel || !mayGift(userId, characterId)) return null;
-    const rows = q(`SELECT o.* FROM offers o WHERE o.active = 1 AND o.min_level <= ? AND (o.trigger = ? OR o.trigger = 'any')
+    return q(`SELECT o.* FROM offers o WHERE o.active = 1 AND o.min_level <= ? AND (o.trigger = ? OR o.trigger = 'any')
+      AND (? IS NULL OR o.id = ?)
       AND (o.expires_at IS NULL OR o.expires_at > ?)
       AND NOT EXISTS (SELECT 1 FROM offer_grants g WHERE g.offer_id = o.id AND g.user_id = ?)
       AND (o.max_grants = 0 OR (SELECT COUNT(*) FROM offer_grants g WHERE g.offer_id = o.id) < o.max_grants)
-      AND ((o.kind = 'coupon' AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id)
-        AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.code = o.code COLLATE NOCASE))
+      AND ((o.kind = 'coupon' AND o.code != '' AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id)
+        AND NOT EXISTS (SELECT 1 FROM offer_codes p WHERE p.code = o.code COLLATE NOCASE)
+        AND NOT EXISTS (SELECT 1 FROM reserved_gifts r WHERE r.code = o.code))
         OR EXISTS (SELECT 1 FROM offer_codes p WHERE p.offer_id = o.id AND ${available}))
-      ORDER BY o.id`).all(level, trigger, Date.now(), userId);
-    const o = rows[0];
+      ORDER BY o.id LIMIT 1`).get(level, trigger, offerId, offerId, Date.now(), userId);
+  }
+
+  function pickOffer(userId, characterId, level, trigger) {
+    const o = eligible(userId, characterId, level, trigger);
     if (!o) return null;
     return {
       kind: 'offer',
       text: o.kind === 'gift_card' ? 'I got you a little something.' : 'Here, I saved you a code.',
-      // A pooled code is only chosen when the message is delivered.
-      meta: { offerId: o.id, kind: o.kind, title: o.title, code: hasPool(o.id) ? null : o.code, value: o.value, description: o.description, expiresAt: o.expires_at },
+      meta: { offerId: o.id, revision: o.revision, trigger },
     };
   }
 
-  /** Records the grant and returns the code this user gets; null when the offer ran out or this user already has it. */
-  function grantOffer(offerId, userId, matchId, characterId, level, expectedKind) {
-    if (level < RULES.giftMinLevel || !mayGift(userId, characterId)) return null;
-    const o = q('SELECT * FROM offers WHERE id = ?').get(offerId);
-    if (!o || o.kind !== expectedKind || !o.active || level < o.min_level || (o.expires_at && o.expires_at <= Date.now())) return null;
-    if (o.max_grants && q('SELECT COUNT(*) AS n FROM offer_grants WHERE offer_id = ?').get(offerId).n >= o.max_grants) return null;
-    if (q('SELECT 1 FROM offer_grants WHERE offer_id = ? AND user_id = ?').get(offerId, userId)) return null;
-    const at = Date.now();
+  function grantOffer(selection, userId, matchId, characterId, level) {
+    const { offerId, trigger, revision } = selection;
+    if (!trigger || !revision) return null;
     return transact(db, () => {
+      const o = eligible(userId, characterId, level, trigger, offerId);
+      if (!o || o.revision !== revision) return null;
+      const at = Date.now();
       let code = o.code;
-      if (o.kind === 'gift_card' || hasPool(offerId)) {
+      if (hasPool(offerId)) {
         const free = q(`SELECT p.code FROM offer_codes p WHERE p.offer_id = ? AND ${available} ORDER BY p.rowid LIMIT 1`).get(offerId);
         if (!free) return null;
-        q('UPDATE offer_codes SET user_id = ?, at = ? WHERE offer_id = ? AND code = ?').run(userId, at, offerId, free.code);
         code = free.code;
-      } else if (!code || inPool(code)) return null;
-      q('INSERT INTO offer_grants (offer_id, user_id, match_id, character_id, at, code) VALUES (?, ?, ?, ?, ?, ?)').run(offerId, userId, matchId, characterId, at, code);
-      return code;
+        q('UPDATE offer_codes SET user_id = ?, at = ? WHERE offer_id = ? AND code = ?').run(userId, at, offerId, code);
+      }
+      const details = { offerId, kind: o.kind, title: o.title, value: o.value, description: o.description, expiresAt: o.expires_at };
+      if (o.kind === 'gift_card') q('INSERT INTO reserved_gifts VALUES (?)').run(code);
+      q('INSERT INTO offer_grants (offer_id, user_id, match_id, character_id, at, code, details) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(offerId, userId, matchId, characterId, at, code, JSON.stringify(details));
+      return { ...details, code };
     });
   }
 
@@ -212,13 +238,13 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
         return { error: 'Gift cards require unique codes. Leave the shared code blank.' };
       }
       if (!pooled && !o.code) return { error: 'An offer needs a code.' };
-      if (o.code && inPool(o.code)) return { error: 'A shared code cannot also be a single-use code.' };
+      if (o.code && (inPool(o.code) || reserved(o.code))) return { error: 'A shared code cannot also be a single-use code.' };
       const additions = [];
       const seen = new Set();
       for (const code of codes) {
         if (existing && q('SELECT 1 FROM offer_codes WHERE offer_id = ? AND code = ? COLLATE NOCASE').get(id, code)) continue;
         const key = code.toLowerCase();
-        if (seen.has(key) || key === o.code.toLowerCase() || inPool(code) || used(code) ||
+        if (seen.has(key) || key === o.code.toLowerCase() || inPool(code) || used(code) || reserved(code) ||
             q("SELECT 1 FROM offers WHERE code = ? COLLATE NOCASE AND code != ''").get(code)) {
           return { error: 'A code is already assigned, reserved or shared. Check the list and try again.' };
         }
@@ -228,7 +254,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       const fields = [o.kind, o.title, o.code, o.value, o.description, o.trigger, o.min_level, o.max_grants, o.expires_at, o.active];
       let offerId = id;
       if (existing) {
-        q(`UPDATE offers SET kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, active = ?
+        q(`UPDATE offers SET revision = revision + 1, kind = ?, title = ?, code = ?, value = ?, description = ?, trigger = ?, min_level = ?, max_grants = ?, expires_at = ?, active = ?
           WHERE id = ?`).run(...fields, id);
       } else {
         offerId = Number(q(`INSERT INTO offers (kind, title, code, value, description, trigger, min_level, max_grants, expires_at, active, created_at)
