@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import { openDb } from './db.js';
 import { createApp, RULES } from './app.js';
@@ -11,14 +12,14 @@ async function client(pace = 0, ai = null) {
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
-  const call = async (method, url, body) => {
+  const call = playerClient(async (method, url, body) => {
     const res = await fetch(base + url, {
       method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined,
     });
     const set = res.headers.get('set-cookie');
     if (set) cookie = set.split(';')[0];
     return { status: res.status, body: await res.json() };
-  };
+  });
   return { call, db, base, cookie: () => cookie, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
 }
 const settle = () => new Promise((r) => setTimeout(r, 60));
@@ -78,27 +79,27 @@ test('swipe, chat, energy, unlock and date flow', async () => {
     assert.ok(!chat.messages.some((m) => m.meta.choices), 'answering in free text retires the choices');
     const card = chat.messages.find((m) => m.kind === 'postcard');
     assert.equal(card.text, '', 'locked postcards hide their caption');
-    const unlocked = await call('POST', `/api/messages/${card.id}/unlock`);
+    const unlocked = await call('POST', `/api/messages/${card.id}/unlock`, { cost: card.meta.cost });
     assert.equal(unlocked.body.wallet.gems, RULES.startGems - RULES.unlockCost + RULES.levelUpGems * chat.match.level.level);
     assert.ok(unlocked.body.message.text.length > 0);
 
-    assert.equal((await call('POST', `/api/date/${match.id}/start`)).status, chat.match.level.level >= 2 ? 200 : 403);
+    assert.equal((await call('POST', `/api/date/${match.id}/start`, { completed: 0, energy: RULES.dateEnergy, cost: 0 })).status, chat.match.level.level >= 2 ? 200 : 403);
     assert.equal((await call('POST', '/api/gems/claim')).status, 200);
     assert.equal((await call('POST', '/api/gems/claim')).status, 409);
-    assert.equal((await call('POST', '/api/energy/refill')).body.wallet.energy, RULES.maxEnergy);
+    assert.equal((await call('POST', '/api/energy/refill', { cost: RULES.refillCost })).body.wallet.energy, RULES.maxEnergy);
   } finally { close(); }
 });
 
 test('rudeness ends a chat and gems rekindle it', async () => {
   const { call, close } = await client();
   try {
-    await call('GET', '/api/me');
+    await call('POST', '/api/onboarding', { name: 'Sam' });
     const match = (await call('POST', '/api/swipe', { characterId: 'dax', like: true })).body.match;
     await settle();
     for (let i = 0; i < 3; i++) { await call('POST', `/api/chat/${match.id}/send`, { text: 'you are boring' }); await settle(); }
     assert.equal((await call('GET', '/api/matches')).body.matches[0].ended, true);
     assert.equal((await call('POST', `/api/chat/${match.id}/send`, { text: 'hi' })).status, 409);
-    assert.equal((await call('POST', `/api/chat/${match.id}/rekindle`)).body.match.ended, false);
+    assert.equal((await call('POST', `/api/chat/${match.id}/rekindle`, { cost: RULES.rekindleCost })).body.match.ended, false);
   } finally { close(); }
 });
 
@@ -161,7 +162,7 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     assert.equal((await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 })).status, 403);
     assert.equal((await t.call('POST', `/api/date/${match.id}/start`, { resume: true })).status, 409);
     t.db.prepare('UPDATE matches SET score = 60 WHERE id = ?').run(match.id);
-    const started = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 });
+    const started = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1, completed: 0, energy: RULES.dateEnergy, cost: RULES.secondDateGems });
     assert.equal(started.status, 200);
     assert.equal(started.body.wallet.gems, RULES.startGems - RULES.secondDateGems);
     assert.equal(started.body.wallet.energy, RULES.maxEnergy - RULES.dateEnergy);
@@ -170,7 +171,7 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     assert.deepEqual([resumed.body.date.idx, resumed.body.wallet.gems, resumed.body.wallet.energy],
       [1, started.body.wallet.gems, started.body.wallet.energy]);
     let d = resumed.body;
-    while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: 0 })).body;
+    while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: d.date.scene.choices[0].id })).body;
     assert.ok(d.date.gained > RULES.dateBonus);
     assert.equal(d.match.dates[1].completed, 1);
     await settle();
@@ -178,10 +179,10 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     assert.ok(after.some((m) => m.sender === 'character' && m.id > d.messages[0].id), 'the character mentions the date');
     // A replay costs energy but no gems and adds no points.
     const gems = (await t.call('GET', '/api/me')).body.me.wallet.gems;
-    const replay = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1 });
+    const replay = await t.call('POST', `/api/date/${match.id}/start`, { idx: 1, completed: 1, energy: RULES.dateEnergy, cost: 0 });
     assert.equal(replay.body.wallet.gems, gems);
     d = replay.body;
-    while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: 0 })).body;
+    while (!d.date.finished) d = (await t.call('POST', `/api/date/${match.id}/choose`, { choiceId: d.date.scene.choices[0].id })).body;
     assert.equal(d.date.gained, 0);
 
     t.db.prepare('UPDATE matches SET score = 90 WHERE id = ?').run(match.id);
@@ -190,9 +191,15 @@ test('the second date costs gems once, resuming is free, and a keepsake photo ar
     const keepsake = (await t.call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'postcard').pop();
     assert.equal(keepsake.meta.cost, RULES.keepsakeCost);
     const before = (await t.call('GET', '/api/me')).body.me.wallet.gems;
-    const opened = await t.call('POST', `/api/messages/${keepsake.id}/unlock`);
+    const opened = await t.call('POST', `/api/messages/${keepsake.id}/unlock`, { cost: keepsake.meta.cost });
     assert.equal(opened.body.wallet.gems, before - RULES.keepsakeCost);
     assert.ok(opened.body.message.text.length > 10);
+
+    // A configured zero must not fall back to the default price.
+    const free = t.db.prepare("INSERT INTO messages (match_id, sender, kind, text, meta, created_at) VALUES (?, 'character', 'postcard', 'free', ?, 0)")
+      .run(match.id, JSON.stringify({ locked: true, cost: 0 }));
+    const freeUnlock = await t.call('POST', `/api/messages/${free.lastInsertRowid}/unlock`, { cost: 0 });
+    assert.equal(freeUnlock.body.wallet.gems, opened.body.wallet.gems);
   } finally { t.close(); }
 });
 
@@ -200,7 +207,7 @@ const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcS
 
 test('a picture can be sent without a model and is only served to its owner', async () => {
   const c = await client();
-  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
   const { body: { match } } = await c.call('POST', '/api/swipe', { characterId: 'juno', like: true });
   await settle();
   assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { image: 'data:text/html;base64,PGI+' })).status, 400);
@@ -215,7 +222,7 @@ test('a picture can be sent without a model and is only served to its owner', as
   assert.equal(own.status, 200);
   assert.equal(own.headers.get('content-type'), 'image/png');
   // A different browser has no such picture.
-  assert.equal((await fetch(c.base + url)).status, 404);
+  assert.equal((await fetch(c.base + url)).status, 401);
   c.close();
 });
 
@@ -226,7 +233,7 @@ test('with a model the reply is written from the picture and can carry a generat
     picture: async () => ({ mime: 'image/png', data: Buffer.from('fake') }),
   };
   const c = await client(0, ai);
-  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
   const { body: { match } } = await c.call('POST', '/api/swipe', { characterId: 'juno', like: true });
   await settle();
   await c.call('POST', `/api/chat/${match.id}/send`, { text: 'my dog, send me a photo back', image: PIXEL });
@@ -259,7 +266,7 @@ test('with a model the reply is written from the picture and can carry a generat
 test('a voice message is transcribed, answered out loud, and playable in byte ranges', async () => {
   const VOICE = `data:audio/webm;codecs=opus;base64,${Buffer.from('recorded').toString('base64')}`;
   const plain = await client(0);
-  await plain.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  await plain.call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
   const scripted = (await plain.call('POST', '/api/swipe', { characterId: 'juno', like: true })).body.match;
   await settle();
   assert.equal((await plain.call('POST', `/api/chat/${scripted.id}/send`, { voice: VOICE })).status, 503);
@@ -274,7 +281,7 @@ test('a voice message is transcribed, answered out loud, and playable in byte ra
     speak: async () => spoken,
   };
   const c = await client(0, ai);
-  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+  await c.call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
   const { body: { match } } = await c.call('POST', '/api/swipe', { characterId: 'juno', like: true });
   await settle();
   assert.equal((await c.call('POST', `/api/chat/${match.id}/send`, { voice: 'data:text/html;base64,PGI+' })).status, 400);
@@ -337,7 +344,7 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
   try {
     await admin('POST', '/admin-api/login', { password: 'letmein' });
     assert.equal((await admin('POST', '/admin-api/offers', { title: 'No code' })).status, 400);
-    const offer = (await admin('POST', '/admin-api/offers', { kind: 'gift_card', title: 'Coffee on us', code: 'WAVE-10', value: '$10', trigger: 'ask', maxGrants: 1 })).body.offer;
+    const offer = (await admin('POST', '/admin-api/offers', { kind: 'gift_card', title: 'Coffee on us', codes: 'WAVE-10', value: '$10', trigger: 'ask', maxGrants: 1 })).body.offer;
     assert.equal(offer.granted, 0);
 
     await call('GET', '/api/me');
@@ -350,7 +357,7 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
     assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 0);
     db.prepare('UPDATE matches SET score = 70').run();
     db.prepare('UPDATE users SET energy = 20').run();
-    await call('POST', `/api/chat/${match.id}/send`, { text: 'do you have a coupon for me?' });
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'any coupons today?' });
     await settle();
     let offers = (await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer');
     assert.equal(offers.length, 1);
@@ -371,14 +378,14 @@ test('a character sends an offer once when asked, and only while it lasts', asyn
     assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 1);
     assert.equal(RULES.giftsPerMonth, 1);
     await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 2 } });
-    await call('POST', `/api/chat/${match.id}/send`, { text: 'any other voucher?' });
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'I would love another voucher' });
     await settle();
     assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 2);
     // Raising the lowest gift level while a gift is on its way holds that gift back.
     await admin('POST', '/admin-api/offers', { kind: 'coupon', title: 'Cake', code: 'CAKE-5', trigger: 'ask' });
     await admin('PUT', '/admin-api/settings', { rules: { giftsPerMonth: 3 } });
     db.prepare('UPDATE users SET energy = 20').run();
-    await call('POST', `/api/chat/${match.id}/send`, { text: 'any other voucher?' });
+    await call('POST', `/api/chat/${match.id}/send`, { text: 'any deals for cake?' });
     await admin('PUT', '/admin-api/settings', { rules: { giftMinLevel: 4 } });
     await settle();
     assert.equal((await call('GET', `/api/chat/${match.id}/messages`)).body.messages.filter((m) => m.kind === 'offer').length, 2);

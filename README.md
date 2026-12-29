@@ -1,19 +1,25 @@
 # Wavelength
 
-A browser character chat app: swipe a deck of original characters, match, and chat. Replies are paced by the server (typing, delays, read receipts), each chat has a relationship level, messages cost energy that refills over time, and gems unlock photos, refills and dates.
+Wavelength is a character chat game for web, Android and iOS. Players swipe through a deck, match with fictional characters and build relationships through chat and dates. Energy refills over time. Gems unlock photos, refills and some dates.
+
+[Client API changes](docs/CLIENT.md) · [Mobile builds and signing](docs/MOBILE.md) · [Development log](docs/DEVLOG.md)
 
 ## Run
 
 ```bash
-npm install
+npm ci
 npm run dev      # API on :3000, Vite on :5173
 npm test
 npm run build && npm start   # production, serves dist/ on PORT (default 3000)
 ```
 
-Data is stored in SQLite at `DATA_DIR/wavelength.db` (default `./data`). Requires Node 22.13 or newer (`node:sqlite`). `GET /healthz` answers `{"ok":true}` for a host's health check.
+Data is stored in SQLite at `DATA_DIR/wavelength.db` (default `./data`). Requires Node 22.13 or newer (`node:sqlite`). `GET /healthz` checks SQLite and returns `{"ok":true}` with the `X-Wavelength-Service: api-v1` header. The mobile signing check expects both.
 
-Replies are scripted per character by default. Set `OPENAI_API_KEY` to have a model write them instead. It also reads pictures the user sends, hears voice messages and answers them out loud, and lets characters that have a portrait send pictures of their own. Without a key, pictures can still be sent, and the character asks about them instead of describing them.
+## How replies work
+
+Players confirm they are at least 18 and accept the current terms before playing. Scripted replies work without a model key. With `OPENAI_API_KEY` configured and AI enabled in the dashboard, players can opt in to sharing new messages with the provider shown on screen. A change of provider origin requires a fresh opt-in.
+
+AI can interpret photos and transcribe recordings. Characters with portraits can send generated pictures. In scripted mode the microphone is disabled and characters ask about pictures instead of describing them. The **Crisis support** button opens local guidance even when the server is offline. Recognized crisis text and three follow-ups are free and scripted. They earn no points or offers.
 
 | Variable | Default | Used for |
 | --- | --- | --- |
@@ -21,11 +27,30 @@ Replies are scripted per character by default. Set `OPENAI_API_KEY` to have a mo
 | `OPENAI_TTS_MODEL` | `gpt-realtime-2.1-mini` | Speaking. A name with `realtime` in it uses the live API, anything else `/audio/speech`. |
 | `OPENAI_STT_MODEL` | `gpt-transcribe` | Hearing voice messages. |
 | `OPENAI_IMAGE_MODEL` | `gpt-image-2.6-flare` | Pictures characters send, made from their first portrait. |
-| `OPENAI_BASE_URL` | OpenAI | Any OpenAI-compatible API. Only options every provider knows are sent to it. |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Compatible API endpoint. The client displays OpenAI or the configured origin. Use the final endpoint because HTTP redirects are rejected. |
 
 The defaults replaced `gpt-4o-mini-tts`, `gpt-4o-mini`, `gpt-image-2` and `gpt-4o-mini-transcribe`, which [OpenAI shuts down](https://developers.openai.com/api/docs/deprecations) on January 6, January 14, February 10 and February 26, 2027. If a server names one of those in its settings, change it there too.
 
-Replies on their way are kept in the database, so a restart or a deploy loses none. `docker build` makes an image that keeps its data in `/data`.
+The server stores pending replies in SQLite. If delivery fails, it retries and returns the energy when it cannot deliver the first paid reply. After an interruption, speech may arrive as text and a generated picture may be omitted. The server records that fallback before starting paid media work.
+
+## Check a change locally
+
+Use `npm test` for the full suite. To check the consent, session, retry, wallet, gift and release changes while iterating, run the focused tests from the repository root.
+
+```bash
+node --test server/safeguards.test.js src/outbox.test.js
+```
+
+For a browser check, run `npm run build` and start the server with `DATA_DIR="$(mktemp -d)" npm start`. From a second terminal run `node scripts/smoke-web.mjs http://localhost:3000 web-smoke` with Chrome installed. The script creates test players and saves screenshots under `web-smoke/`. Use an isolated server with no live provider credentials.
+
+## Upgrading an existing installation
+
+1. Stop the old server and take a consistent SQLite backup of `DATA_DIR/wavelength.db` (use SQLite's `.backup` command). Treat the backup as sensitive. Test the upgrade on a copy first.
+2. Start one updated server against the database. It replaces player IDs and updates references on startup. Chats, wallets and grants are preserved. The first `GET /api/me` with a legacy credential returns a new session token. The old credential expires when the replacement is used, or after a year. Keep the old server offline. To roll back, restore both the backup and the previous build before accepting new traffic.
+3. Coordinate the web and mobile upgrade. Older apps lack required confirmation, price and prompt fields. Players must reconfirm age and terms and choose whether to share new messages with the displayed AI provider. Changing providers resets AI permission. Old messages remain visible in the game.
+4. Reconcile historical codes with issuers before activating real-value offers. The upgrade pauses unpooled gift cards and reserves issued cards and grants whose original type cannot be verified. Confirmed shared coupons remain reusable. Settings → Saved gifts survives Start over. Deleting the player removes their access.
+5. Refresh open chats. Unconfirmed sends reuse individual request IDs. A stale quote or choice requires a fresh confirmation. An interrupted voice reply can arrive as text and a pending generated picture may be omitted to avoid a second paid request. A date pauses if the chat ends. After reconnection, resume it without paying the date fee again.
+6. Review the [privacy notice](public/privacy.html) and [terms](public/terms.html). When changing the terms, update `termsVersion` in `server/app.js` to prompt players to accept the new version. Follow the [mobile release checks](docs/MOBILE.md#before-signing) before signing.
 
 ## Phone apps
 
@@ -39,9 +64,11 @@ Behind a proxy (Render, Fly, Cloudflare), set `TRUST_PROXY` (for example `1`) so
 
 Model calls are capped per player and per day (`aiPerUserPerDay`, `aiPerDay` in the dashboard); past either, replies are scripted. One network can start at most `newUsersPerHour` new players an hour.
 
-Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once. An offer can use one shared code, or a pool of unique codes pasted one per line, so each person gets their own (use a pool for gift cards). The dashboard shows how many people got and copied each offer, and which code went to whom.
+Offers are gift cards and coupon codes the characters send in chat as a card with a code to copy. Each has a moment it is sent at (a new level, after a date, when the user asks for one, unprompted after a warm message, or any of these), a minimum relationship level, an optional cap on how many people get it and an optional last day. A person gets a given offer at most once. Gift cards require a pool of unique codes pasted one per line. Coupons can use a pool or a shared code. Each pooled code can go to only one person across all offers. The dashboard shows how many people got and copied each offer, and which code went to whom.
 
-Gifting has two settings in the dashboard: the lowest relationship level at which characters send gifts (default Close, the level above Friends), and how many gifts each character may send one person in a calendar month (default 1).
+By default a character can give a player one gift per calendar month once they reach Close. The dashboard controls both limits. The server checks the offer revision, trigger, relationship level and remaining stock again at delivery. Editing an offer cancels pending grants for its old revision. The dashboard tracks grants and copies. Confirm redemptions separately with the issuer.
+
+To review a reported picture or voice reply, sign in to **Reports** and open the attachment before marking the report resolved. Access ends on resolution, chat reset or account deletion. The moderation view uses the original attachment and stores no second copy.
 
 ## Classic characters
 

@@ -53,11 +53,15 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
+// The marker travels with the bundled JS even if Android Studio starts without the build environment.
+def pushEnabled = System.getenv("VITE_PUSH") == "1" || file("src/main/assets/public/push-enabled.txt").exists()
+def servicesJSON = file('google-services.json')
+if (pushEnabled) {
+    if (!servicesJSON.isFile()) throw new GradleException("Android push requires google-services.json")
+    def config = new groovy.json.JsonSlurper().parse(servicesJSON)
+    def appId = android.defaultConfig.applicationId
+    if (!config.client?.any { it.client_info?.android_client_info?.package_name == appId }) {
+        throw new GradleException("Firebase configuration does not match the Android application ID")
     }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+if (servicesJSON.isFile()) apply plugin: 'com.google.gms.google-services'

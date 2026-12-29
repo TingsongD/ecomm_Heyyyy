@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import { openDb } from './db.js';
 import { createApp, RULES, ASKS_PICTURE } from './app.js';
@@ -9,14 +10,14 @@ async function client(ai = null) {
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
-  const call = async (method, url, body) => {
+  const call = playerClient(async (method, url, body) => {
     const res = await fetch(base + url, {
       method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined,
     });
     const set = res.headers.get('set-cookie');
     if (set) cookie = set.split(';')[0];
     return { status: res.status, body: await res.json().catch(() => ({})) };
-  };
+  });
   return { call, db, close: () => { app.close(); server.close(); server.closeAllConnections(); } };
 }
 const settle = () => new Promise((r) => setTimeout(r, 80));
@@ -42,7 +43,7 @@ test('speaking a voice reply takes its own slot from the AI budget, and falls ba
   const { call, db, close } = await client(ai);
   const cap = RULES.aiPerUserPerDay;
   try {
-    await call('POST', '/api/onboarding', { name: 'Ada', interests: [] });
+    await call('POST', '/api/onboarding', { name: 'Ada', interests: [], aiOk: true });
     const { match } = (await call('POST', '/api/swipe', { characterId: 'juno', like: true })).body;
     await settle();
     const used = () => db.prepare('SELECT COUNT(*) AS n FROM ai_log').get().n;

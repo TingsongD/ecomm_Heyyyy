@@ -67,6 +67,7 @@ const ids = (list) => list.map((m) => m.id);
 const page = (...list) => list.map((id) => ({ id }));
 test('messages are never shown twice', () => {
   assert.deepEqual(ids(addMessages(page(1, 2), page(2, 3))), [1, 2, 3]);
+  assert.deepEqual(ids(addMessages(page(1, 3), page(2))), [1, 2, 3]);
   const same = page(1);
   assert.equal(addMessages(same, []), same);
 });

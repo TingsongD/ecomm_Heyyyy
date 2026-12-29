@@ -55,8 +55,17 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     });
     notes.push(`${name}: first paint ${paint} ms, ${Math.round(bytes / 1024)} KB downloaded`);
     await look('1-welcome');
+    const support = async () => {
+      await page.locator('.help-link').last().click();
+      const dialog = page.getByRole('dialog', { name: 'Crisis support' });
+      await dialog.getByText(/988/).waitFor();
+      await dialog.getByRole('button', { name: 'Close' }).click();
+    };
+    await support();
     await page.getByLabel("what's your name").fill('Ada');
     await page.getByRole('button', { name: 'music', exact: true }).click();
+    await page.getByRole('button', { name: 'Scripted replies only' }).click();
+    await page.getByRole('checkbox', { name: /18 or older/ }).check();
     await page.getByRole('button', { name: "Let's go" }).click();
 
     const like = page.getByRole('button', { name: /^Like / });
@@ -81,6 +90,7 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.msg.character .bubble:not(.dots)').length > 1);
     await look('3-chat');
+    if (await page.getByRole('button', { name: 'Record a voice message' }).isEnabled()) wrong('Recording enabled in scripted mode');
 
     // Nothing hangs over the edge of the screen, and the message box is on it.
     const layout = await page.evaluate(() => {
@@ -93,6 +103,7 @@ for (const [name, screen] of Object.entries(SCREENS)) {
     await page.waitForFunction(() => !document.querySelector('.dots'));
     online = false;
     await context.setOffline(true);
+    await support();
     await page.getByRole('textbox').fill('are you still there?');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page.getByText('Could not reach Wavelength').waitFor();

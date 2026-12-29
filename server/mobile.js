@@ -14,7 +14,7 @@ export const REPORT_REASONS = ['sexual', 'hateful', 'violent', 'self_harm', 'min
 // Rows that limits and one-time codes depend on stay, under an anonymous id, so a deleted user's codes are not handed out again.
 const KEEP_COUNTS = new Set(['picture_log', 'offer_grants', 'ai_log', 'offer_codes']);
 
-/** The person's id from an `Authorization: Bearer` header, if it is well formed. */
+/** The session token from an `Authorization: Bearer` header, if it is well formed. */
 export function bearer(req) {
   const m = /^Bearer ([a-f0-9]{32})$/.exec(req.headers.authorization || '');
   return m?.[1] || null;
@@ -25,6 +25,7 @@ export function mobileCors(app, extra = process.env.APP_ORIGINS) {
   app.use(['/api', '/privacy', '/terms'], (req, res, next) => {
     const origin = req.headers.origin;
     if (origin && allowed.has(origin)) {
+      req.appOrigin = true;
       res.set({
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Headers': 'Authorization, Content-Type',
@@ -51,10 +52,6 @@ export function migrateMobile(db) {
       text TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0
     );
   `);
-  // 1: a model may write replies, read pictures and hear voice messages for this person. Existing people keep it on.
-  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'ai_ok')) {
-    db.exec('ALTER TABLE users ADD COLUMN ai_ok INTEGER NOT NULL DEFAULT 1');
-  }
 }
 
 /** Deletes everything stored for one person. */
@@ -74,16 +71,18 @@ export const deleteUser = (db, userId) => transact(db, () => {
   q('DELETE FROM users WHERE id = ?').run(userId);
 });
 
+export function setConsent(db, userId, enabled, provider) {
+  const flag = Number(enabled);
+  prepared(db)(`UPDATE users SET ai_ok = ?, ai_epoch = ai_epoch + 1, ai_provider = ?
+    WHERE id = ? AND (ai_ok != ? OR ai_provider IS NOT ?)`).run(flag, enabled ? provider : null, userId, flag, enabled ? provider : null);
+}
+
 export function setupMobile(app, db, { push, hasStream, byId }) {
   const q = prepared(db);
   const recent = new Map(); // userId -> report times, to stop floods
 
-  app.post('/api/settings', (req, res) => {
-    if (typeof req.body.aiOk === 'boolean') q('UPDATE users SET ai_ok = ? WHERE id = ?').run(req.body.aiOk ? 1 : 0, req.user.id);
-    res.json({ aiOk: !!q('SELECT ai_ok FROM users WHERE id = ?').get(req.user.id).ai_ok });
-  });
-
   app.delete('/api/me', (req, res) => {
+    if (req.body?.playerId !== req.user.id) return res.status(409).json({ error: 'The active player changed. Reopen Settings.' });
     deleteUser(db, req.user.id);
     res.setHeader('Set-Cookie', 'wl_uid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
     // Pictures and voice messages are kept by the browser for speed; this clears those copies too.
@@ -121,7 +120,20 @@ export function setupMobile(app, db, { push, hasStream, byId }) {
 
   // Admin: what people reported.
   app.get('/admin-api/reports', (req, res) => {
-    res.json({ reports: q('SELECT * FROM reports ORDER BY resolved, id DESC LIMIT 500').all().map((r) => ({ ...r, character: byId[r.character_id]?.name || r.character_id })) });
+    res.json({ reports: q(`SELECT r.id, r.character_id, r.reason, r.note, r.text, r.created_at, r.resolved,
+        CASE WHEN r.resolved=0 AND m.kind IN ('image','voice') AND r.user_id IS NOT NULL THEN m.kind END AS evidence
+      FROM reports r LEFT JOIN messages m ON m.id=r.message_id ORDER BY r.resolved, r.id DESC LIMIT 500`).all().map((r) => ({ ...r, character: byId[r.character_id]?.name || r.character_id })) });
+  });
+  // Only expose the specific attachment of an open report to a signed-in moderator.
+  // No duplicate copy survives resolution, reset or account deletion.
+  app.get('/admin-api/reports/:id/media', (req, res) => {
+    const row = q(`SELECT a.mime, a.data FROM reports r
+      JOIN messages m ON m.id=r.message_id AND m.sender='character' AND m.kind IN ('image','voice')
+      JOIN matches x ON x.id=m.match_id AND x.user_id=r.user_id
+      JOIN media a ON a.id=json_extract(m.meta,'$.media') AND a.user_id=x.user_id
+      WHERE r.id=? AND r.resolved=0`).get(Number(req.params.id));
+    if (!row || !/^(image\/(jpeg|png|webp)|audio\/(mpeg|mp4|webm|ogg|wav))$/.test(row.mime)) return res.sendStatus(404);
+    res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, no-store' }).send(Buffer.from(row.data));
   });
   app.post('/admin-api/reports/:id/resolve', (req, res) => {
     q('UPDATE reports SET resolved = 1 WHERE id = ?').run(Number(req.params.id));

@@ -8,6 +8,7 @@ export function openDb(file) {
   // NORMAL is safe with WAL (a power cut can lose the last moment, never corrupt the file) and saves a disk sync per write.
   // secure_delete overwrites deleted rows, so "Delete my data" does not leave pictures behind in the file.
   db.exec(`
+    PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
@@ -93,6 +94,42 @@ export function openDb(file) {
     db.exec('ALTER TABLE offer_grants ADD COLUMN code TEXT; ALTER TABLE offer_grants ADD COLUMN copied_at INTEGER;');
   }
   db.exec('CREATE INDEX IF NOT EXISTS offer_grants_monthly ON offer_grants (user_id, character_id, at)');
+  transact(db, () => {
+    const has = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+    // A consent period begins afresh on every change. Old messages have no proven consent.
+    if (!has('users', 'ai_ok')) db.exec('ALTER TABLE users ADD COLUMN ai_ok INTEGER NOT NULL DEFAULT 0');
+    if (!has('users', 'ai_epoch')) {
+      db.exec(`ALTER TABLE users ADD COLUMN ai_epoch INTEGER NOT NULL DEFAULT 0;
+        UPDATE users SET ai_ok = 0;
+        ALTER TABLE messages ADD COLUMN ai_epoch INTEGER;
+        ALTER TABLE pending_replies ADD COLUMN ai_epoch INTEGER;`);
+    }
+    if (!has('users', 'terms_version')) db.exec(`
+      ALTER TABLE users ADD COLUMN terms_version TEXT;
+      ALTER TABLE users ADD COLUMN adult_confirmed_at INTEGER;
+      ALTER TABLE users ADD COLUMN ai_provider TEXT;
+      UPDATE users SET ai_ok=0, ai_epoch=ai_epoch+1;
+    `);
+    if (!has('pending_replies', 'paid')) db.exec('ALTER TABLE pending_replies ADD COLUMN paid INTEGER NOT NULL DEFAULT 0');
+    if (!has('offer_grants', 'details')) db.exec('ALTER TABLE offer_grants ADD COLUMN details TEXT');
+    if (!has('offers', 'revision')) db.exec('ALTER TABLE offers ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+    db.exec(`CREATE TABLE IF NOT EXISTS reserved_gifts (
+        code TEXT PRIMARY KEY COLLATE NOCASE
+      );
+      CREATE TABLE IF NOT EXISTS date_followups (
+        id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+        messages TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS followups_match ON date_followups(match_id, id);
+      CREATE TABLE IF NOT EXISTS send_receipts (
+        match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, message_id INTEGER,
+        PRIMARY KEY (match_id, request_id)
+      );
+      CREATE INDEX IF NOT EXISTS messages_consent ON messages (match_id, ai_epoch, id);
+      CREATE INDEX IF NOT EXISTS grants_code ON offer_grants(code COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS pool_code ON offer_codes(code COLLATE NOCASE);`);
+  });
   return db;
 }
 
@@ -114,8 +151,8 @@ const open = new WeakSet();
 /** Runs `fn` as one change: all of it is saved or none of it, with one disk write. Nested calls join the outer one. */
 export function transact(db, fn) {
   if (open.has(db)) return fn();
-  open.add(db);
   db.exec('BEGIN IMMEDIATE');
+  open.add(db);
   try {
     const out = fn();
     db.exec('COMMIT');

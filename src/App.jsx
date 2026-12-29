@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { Avatar, Icon, Rise } from './Art.jsx';
 import Discover from './Discover.jsx';
 import Chat from './Chat.jsx';
+import Support from './Support.jsx';
 import Dialog from './Dialog.jsx';
 import { openEvents } from './events.js';
 import { hasMouse, useQuery, useSeconds } from './hooks.js';
@@ -30,23 +31,23 @@ const Legal = ({ children, path }) => (
   <a href={`${SITE}${path}`} target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); openPage(`${SITE}${path}`); }}>{children}</a>
 );
 
-function Onboarding({ interests, characters, onDone }) {
-  const [name, setName] = useStored('wl-name', '');
-  const [picked, setPicked] = useStored('wl-interests', []);
+function Onboarding({ me, interests, characters, onDone }) {
+  const [name, setName] = useStored('wl-name', me.name || '');
+  const [picked, setPicked] = useStored('wl-interests', me.interests || []);
   const [error, setError] = useState('');
   // The apps ask for an adult and for a clear yes before anything is shared with the AI model.
   const [adult, setAdult] = useState(false);
-  const [aiOk, setAiOk] = useState(null);
+  const [aiOk, setAiOk] = useState(me.aiAvailable ? null : false);
   const [busy, setBusy] = useState(false);
-  const ready = name.trim() && (!isNative || (adult && aiOk !== null));
+  const ready = name.trim() && adult && aiOk !== null;
   const toggle = (i) => setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i]));
   const submit = async (e) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !ready) return;
     setBusy(true);
     setError('');
     try {
-      onDone((await api('/onboarding', { name, interests: picked, ...(isNative ? { aiOk } : {}) })).me);
+      onDone((await api('/onboarding', { name, interests: picked, aiOk, adult, termsVersion: me.termsVersion, aiEpoch: me.aiEpoch, provider: me.provider })).me);
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -70,34 +71,26 @@ function Onboarding({ interests, characters, onDone }) {
             </button>
           ))}
         </div>
-        {isNative && (
-          <>
-            <fieldset className="consent">
-              <legend>Who writes the replies?</legend>
-              <p className="muted small">
-                The characters are fictional and their replies are written by software. With AI replies on, what you send them
-                (messages, pictures and voice messages) goes to our AI provider, OpenAI, to write each reply. Without it, they answer
-                from a script and cannot see pictures or hear voice messages. You can change this any time in Settings.
-              </p>
-              <div className="row">
-                <button type="button" className={`chip ${aiOk === true ? 'on' : ''}`} aria-pressed={aiOk === true} onClick={() => setAiOk(true)}>Allow AI replies</button>
-                <button type="button" className={`chip ${aiOk === false ? 'on' : ''}`} aria-pressed={aiOk === false} onClick={() => setAiOk(false)}>Scripted replies only</button>
-              </div>
-            </fieldset>
-            <label className="check">
-              <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
-              <span>I am 18 or older and agree to the <Legal path="/terms.html">terms</Legal> and <Legal path="/privacy.html">privacy policy</Legal>.</span>
-            </label>
-          </>
-        )}
+        <fieldset className="consent">
+          <legend>Who writes the replies?</legend>
+          <p className="muted small">
+            Characters are fictional. {me.aiAvailable
+              ? `For AI replies, we send your name and new messages, photos and recordings to ${me.provider}. You can choose scripted replies and change this in Settings.`
+              : 'Only scripted replies are available right now.'}
+          </p>
+          <div className="row">
+            <button type="button" disabled={!me.aiAvailable} className={`chip ${aiOk === true ? 'on' : ''}`} aria-pressed={aiOk === true} onClick={() => setAiOk(true)}>Allow AI replies</button>
+            <button type="button" className={`chip ${aiOk === false ? 'on' : ''}`} aria-pressed={aiOk === false} onClick={() => setAiOk(false)}>Scripted replies only</button>
+          </div>
+        </fieldset>
+        <label className="check">
+          <input type="checkbox" checked={adult} onChange={(e) => setAdult(e.target.checked)} />
+          <span>I am 18 or older and agree to the <Legal path="/terms.html">terms</Legal> and <Legal path="/privacy.html">privacy policy</Legal>.</span>
+        </label>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="btn primary big" disabled={!ready || busy}>Let's go</button>
-        <p className="muted small hint">{ready ? 'Interests are optional.' : isNative && name.trim() ? 'Choose how replies are written and confirm you are 18 or older.' : 'Enter a name to continue. Interests are optional.'}</p>
-        {!isNative && (
-          <p className="muted small hint">
-            For adults. The characters are fictional and their replies are written by software. <Legal path="/privacy.html">Privacy</Legal> · <Legal path="/terms.html">Terms</Legal>
-          </p>
-        )}
+        <p className="muted small hint">{ready ? 'Interests are optional.' : name.trim() ? 'Choose how replies are written and confirm you are 18 or older.' : 'Enter a name to continue. Interests are optional.'}</p>
+        <Support />
       </form>
     </main>
   );
@@ -106,7 +99,7 @@ function Onboarding({ interests, characters, onDone }) {
 function Wallet({ wallet, rules, onWallet, notify }) {
   useSeconds();
   const left = wallet.nextEnergyAt ? Math.max(0, wallet.nextEnergyAt - Date.now()) : 0;
-  const act = (path) => api(path, {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
+  const act = (path) => api(path, path === '/energy/refill' ? { cost: rules.refillCost } : {}).then((d) => onWallet(d.wallet)).catch((e) => notify(e.message));
   const untilClaim = Math.max(0, (wallet.nextClaimAt || 0) - Date.now());
   const claimIn = untilClaim >= 3600000 ? `${Math.floor(untilClaim / 3600000)}h ${Math.floor(untilClaim / 60000) % 60}m` : `${Math.ceil(untilClaim / 60000)}m`;
   const mmss = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
@@ -176,8 +169,39 @@ export default function App() {
     setToast(msg);
     toastTimer.current = setTimeout(() => setToast(''), 3500);
   }, []);
-  const setWallet = useCallback((wallet) => setMe((m) => ({ ...m, wallet: localWallet(wallet, Date.now()) })), []);
-  const takeMe = useCallback((next) => setMe({ ...next, wallet: localWallet(next.wallet, Date.now()) }), []);
+  const latestWallet = useRef(0);
+  const player = useRef(null);
+  const refreshSeq = useRef(0);
+  const setWallet = useCallback((wallet) => {
+    if (wallet.now < latestWallet.current) return;
+    latestWallet.current = wallet.now;
+    setMe((m) => ({ ...m, wallet: localWallet(wallet, Date.now()) }));
+  }, []);
+  const takeMe = useCallback((next) => {
+    if (player.current && player.current !== next.playerId) {
+      window.location.reload();
+      return;
+    }
+    player.current = next.playerId;
+    const wallet = localWallet(next.wallet, Date.now());
+    const keepWallet = next.wallet.now < latestWallet.current;
+    latestWallet.current = Math.max(latestWallet.current, next.wallet.now);
+    setMe((m) => ({ ...(m && next.aiEpoch < m.aiEpoch ? m : next), wallet: keepWallet && m ? m.wallet : wallet }));
+  }, []);
+  const refreshMe = useCallback(async () => {
+    const seq = ++refreshSeq.current;
+    try {
+      const d = await api('/profile');
+      if (seq === refreshSeq.current) { setBoot(d); takeMe(d.me); }
+    } catch (e) {
+      if (seq === refreshSeq.current && e.status === 401) setOffline('expired');
+    }
+  }, [takeMe]);
+  useEffect(() => {
+    window.addEventListener('wl-refresh', refreshMe);
+    return () => window.removeEventListener('wl-refresh', refreshMe);
+  }, [refreshMe]);
+  useEffect(() => { if (settings) refreshMe(); }, [settings, refreshMe]);
   // Energy that has come back is added here when it is due, so the phone does not have to ask the server for it.
   const regenMs = boot?.rules.regenMs;
   const wallet = me?.wallet;
@@ -199,7 +223,7 @@ export default function App() {
     api('/me').then((d) => {
       setBoot(d);
       takeMe(d.me);
-      return api('/matches');
+      return d.me.onboarded ? api('/matches') : { matches: [] };
     }).then((d) => {
       setMatches(d.matches);
       // A reply that was on its way before a reload still shows as typing.
@@ -207,7 +231,7 @@ export default function App() {
       const at = readView();
       const known = at.name === 'discover' || (at.name === 'chat' && d.matches.some((m) => m.id === at.id));
       if (!known) setView(d.matches.length ? { name: 'chat', id: d.matches[0].id } : { name: 'discover' }, true);
-    }).catch(() => setOffline(true));
+    }).catch((e) => setOffline(e.status === 401 ? 'expired' : true));
   }, []);
   // The app's own start screen takes over from the phone's as soon as it is drawn. Waiting for the server here left
   // people on a frozen splash screen when the connection was bad.
@@ -247,10 +271,11 @@ export default function App() {
   // Live events, with polling as a fallback when the stream is down.
   useEffect(() => {
     if (!me?.onboarded || !foreground) return undefined;
-    const catchUp = () => { loadMatches().catch(() => {}); chatRef.current?.reload(); };
+    const catchUp = () => { refreshMe(); loadMatches().catch(() => {}); chatRef.current?.reload(); };
     const es = openEvents();
     // Whatever arrived while there was no connection is fetched as soon as there is one again.
     es.addEventListener('open', catchUp);
+    es.addEventListener('settings', refreshMe);
     es.addEventListener('typing', (e) => {
       const { matchId } = JSON.parse(e.data);
       setTyping((t) => ({ ...t, [matchId]: true }));
@@ -266,25 +291,35 @@ export default function App() {
     es.addEventListener('read', (e) => chatRef.current?.onRead(JSON.parse(e.data).matchId));
     es.addEventListener('wallet', (e) => setWallet(JSON.parse(e.data)));
     const poll = setInterval(() => { if (!es.open && !document.hidden && navigator.onLine !== false) catchUp(); }, 6000);
-    const shown = () => { if (!document.hidden) es.retry(); };
+    const shown = () => { if (!document.hidden) { refreshMe(); es.retry(); } };
     document.addEventListener('visibilitychange', shown);
     return () => { es.close(); clearInterval(poll); document.removeEventListener('visibilitychange', shown); };
-  }, [me?.onboarded, foreground]);
+  }, [me?.onboarded, foreground, refreshMe]);
 
   if (offline) {
     return (
       <main className="onboard">
         <div className="onboard-card">
           <div className="brand brand-lg"><Icon.logo width="44" height="44" /> Wavelength</div>
-          <h1>Can't reach Wavelength</h1>
-          <p className="muted">Check your connection and try again.</p>
+          <h1>{offline === 'expired' ? 'Sign-in unavailable' : "Can't reach Wavelength"}</h1>
+          <p className="muted">{offline === 'expired' ? 'Try reconnecting before starting a separate profile. A new profile cannot recover earlier chats.' : 'Check your connection and try again.'}</p>
           <button className="btn primary big" onClick={start}>Try again</button>
+          {offline === 'expired' && <button className="btn" onClick={async () => {
+            if (!window.confirm('Start a separate profile on this device?')) return;
+            try {
+              await api('/session/new', { confirm: true });
+              sessionStorage.clear();
+              window.location.reload();
+            } catch (e) { window.alert(e.message); }
+          }}>Start a separate profile</button>}
+          <Support />
         </div>
       </main>
     );
   }
   if (!boot || !me) return <div className="splash"><Icon.logo width="56" height="56" /></div>;
-  if (!me.onboarded) return <Onboarding interests={boot.interests} characters={boot.characters} onDone={takeMe} />;
+  if (!me.onboarded) return <Onboarding key={JSON.stringify([me.playerId, me.termsVersion, me.provider, me.aiAvailable])} me={me} interests={boot.interests} characters={boot.characters}
+    onDone={(next) => { takeMe(next); start(); }} />;
 
   const active = view.name === 'chat' ? matches.find((m) => m.id === view.id) : null;
   const reset = async () => {
@@ -343,6 +378,7 @@ export default function App() {
           <footer className="side-foot">
             <span>Hi, {me.name}</span>
             <span className="foot-links">
+              <Support />
               <button className="link" onClick={() => { setMenu(false); setSettings(true); }}>Settings</button>
               <button className="link" onClick={() => { setMenu(false); setConfirming(true); }}>Start over</button>
             </span>
@@ -353,6 +389,7 @@ export default function App() {
       {active ? (
         <Chat
           key={active.id}
+          me={me}
           ref={chatRef}
           match={active}
           sub={view.sub}
@@ -384,14 +421,14 @@ export default function App() {
       {confirming && (
         <Dialog label="Start over" className="match-modal" onClose={() => setConfirming(false)}>
           <h2>Start over?</h2>
-          <p className="muted">This clears your matches and chats. Your name, energy and gems stay.</p>
+          <p className="muted">This clears your matches and chats. Your name, energy, gems and saved gift codes stay. Find codes in Settings.</p>
           <div className="row">
             <button className="btn" data-autofocus onClick={() => setConfirming(false)}>Keep everything</button>
             <button className="btn primary" onClick={reset}>Start over</button>
           </div>
         </Dialog>
       )}
-      {settings && <Settings me={me} onMe={setMe} notify={notify} onClose={() => setSettings(false)} />}
+      {settings && <Settings me={me} onMe={takeMe} refresh={refreshMe} notify={notify} onClose={() => setSettings(false)} />}
       {viewing && (
         <div className="viewer" role="dialog" aria-modal="true" aria-label={viewing.alt} onClick={() => setViewing(null)}>
           <img src={viewing.src} alt={viewing.alt} />
@@ -404,14 +441,26 @@ export default function App() {
 }
 
 /** Privacy and data: the AI choice, the policies, and deleting everything. */
-function Settings({ me, onMe, notify, onClose }) {
+function Settings({ me, onMe, refresh, notify, onClose }) {
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const setAi = (aiOk) => api('/settings', { aiOk }).then((d) => onMe((m) => ({ ...m, aiOk: d.aiOk }))).catch((e) => notify(e.message));
+  const changing = useRef(false);
+  const [gifts, setGifts] = useState(null);
+  const setAi = async (aiOk) => {
+    if (busy || changing.current) return;
+    changing.current = true;
+    setBusy(true);
+    try {
+      const d = await api('/settings', { aiOk, provider: me.provider, aiEpoch: me.aiEpoch });
+      onMe(d.me);
+    } catch (e) { notify(e.message); }
+    finally { await refresh(); changing.current = false; setBusy(false); }
+  };
   const erase = async () => {
     setBusy(true);
     try {
-      await api('/me', undefined, 'DELETE');
+      const receipt = await api('/me', { playerId: me.playerId }, 'DELETE');
+      if (receipt.ok !== true) throw new Error('Deletion could not be confirmed.');
       await clearToken();
       sessionStorage.clear();
       window.location.hash = '';
@@ -439,12 +488,11 @@ function Settings({ me, onMe, notify, onClose }) {
       <section className="setting">
         <h3>AI replies</h3>
         <p className="muted small">
-          On: what you send the characters (messages, pictures and voice messages) goes to our AI provider, OpenAI, to write their replies.
-          Off: they answer from a script and cannot see pictures or hear voice messages.
+          {me.aiAvailable ? `AI replies send your name and new messages, photos and recordings to ${me.provider}. After you turn AI off and on again, earlier chat stays out of new requests.` : 'AI and recording are unavailable. Replies are scripted.'}
         </p>
         <div className="row">
-          <button className={`chip ${me.aiOk ? 'on' : ''}`} aria-pressed={!!me.aiOk} onClick={() => setAi(true)}>On</button>
-          <button className={`chip ${!me.aiOk ? 'on' : ''}`} aria-pressed={!me.aiOk} onClick={() => setAi(false)}>Off</button>
+          <button disabled={busy || !me.aiAvailable} className={`chip ${me.aiOk ? 'on' : ''}`} aria-pressed={!!me.aiOk} onClick={() => setAi(true)}>On</button>
+          <button disabled={busy} className={`chip ${!me.aiOk ? 'on' : ''}`} aria-pressed={!me.aiOk} onClick={() => setAi(false)}>Off</button>
         </div>
       </section>
       {isNative && (
@@ -453,6 +501,12 @@ function Settings({ me, onMe, notify, onClose }) {
           <p className="muted small">New messages arrive as notifications while the app is closed. Turn them on or off in your phone's settings for Wavelength.</p>
         </section>
       )}
+      <section className="setting">
+        <h3>Saved gifts</h3>
+        {gifts === null ? <button className="link" onClick={() => api('/gifts').then((d) => setGifts(d.gifts)).catch((e) => notify(e.message))}>Show my codes</button>
+          : gifts.length ? gifts.map((g) => <p key={g.offerId}>{g.title} {g.value} · <code>{g.code}</code>
+              {g.expiresAt && <small> · Use by {new Date(g.expiresAt).toLocaleDateString()}</small>}</p>) : <p>No codes yet.</p>}
+      </section>
       <section className="setting">
         <h3>Privacy</h3>
         <p className="small">

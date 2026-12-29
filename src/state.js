@@ -57,7 +57,10 @@ export function withMatches(old, list) {
 export const addMessages = (list, more) => {
   if (!more.length) return list;
   const ids = new Set(more.map((m) => m.id));
-  return [...list.filter((m) => !ids.has(m.id)), ...more];
+  const merged = [...list.filter((m) => !ids.has(m.id)), ...more];
+  // A fast reply can arrive over the stream before the HTTP receipt for the send.
+  if (list.length && more[0].id < list.at(-1).id) merged.sort((a, b) => a.id - b.id);
+  return merged;
 };
 
 /**

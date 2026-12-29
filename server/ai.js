@@ -37,7 +37,7 @@ const auth = () => ({ Authorization: `Bearer ${process.env.OPENAI_API_KEY}` });
 async function post(path, body, timeoutMs) {
   const form = body instanceof FormData;
   const res = await fetch(base() + path, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     headers: form ? auth() : { 'Content-Type': 'application/json', ...auth() },
     signal: AbortSignal.timeout(timeoutMs),
     body: form ? body : JSON.stringify(body),
@@ -75,16 +75,14 @@ const REPLY_SCHEMA = {
 };
 
 /** The request for one reply. What never changes comes first, so the provider bills most of the prompt at its cached price. */
-export function replyRequest(characterId, history, { levelName, userName, mayPhoto, offer }) {
+export function replyRequest(characterId, history, { levelName, userName, mayPhoto }) {
   const c = byId[characterId];
   const now =
     `You are texting ${JSON.stringify(userName || 'someone')}, who you matched with; your relationship is "${levelName}". ` +
     (mayPhoto
       ? `You can send a picture of your own: do it when they ask for one, or occasionally when showing something beats describing it. When they ask for a selfie or a picture of you, "photo" must say that ${firstName(c)} is in the frame, face visible. `
       : 'Do not send a picture this time, and do not promise one: "photo" is null. ') +
-    (offer
-      ? `Right after this reply you send them a ${offer.kind === 'gift_card' ? 'gift card' : 'coupon code'}: ${JSON.stringify(offer.title)}${offer.value ? ` (${JSON.stringify(offer.value)})` : ''}. Say so warmly in your own voice, even if you said earlier that you had nothing to give: you have this one now. Do not write the code itself; it arrives as its own message.`
-      : 'You have no coupon code or gift card to give right now: never make up a code, a discount or a gift card.');
+    'Never offer, promise or invent a discount, code or gift card. The app announces any confirmed gifts separately.';
   const messages = history.map((m) => {
     if (m.sender !== 'user') return { role: 'assistant', content: JSON.stringify({ reply: m.text, photo: null, mood: 0 }) };
     if (!m.image) return { role: 'user', content: m.text };
@@ -128,7 +126,7 @@ async function reply(characterId, history, options) {
  * Returns { mime, data: Buffer } for a picture the character sends, or null.
  * It is made from their first profile photo, so the person in it is the one on their profile.
  */
-async function picture(characterId, description) {
+async function picture(characterId, description, allowed = () => true) {
   const c = byId[characterId];
   const first = firstName(c);
   const prompt =
@@ -148,6 +146,7 @@ async function picture(characterId, description) {
     }
     form.append('image', new Blob([await fs.promises.readFile(REFERENCE(characterId))], { type: 'image/jpeg' }), 'reference.jpg');
     form.append('prompt', prompt);
+    if (!allowed()) return null;
     const b64 = (await (await post('/images/edits', form, 120000)).json()).data?.[0]?.b64_json;
     if (!b64) return null;
     const data = Buffer.from(b64, 'base64');
@@ -205,7 +204,7 @@ export function wav(pcm, rate = 24000) {
 }
 
 /** Reads a line aloud over a short live connection: OpenAI's replacement for its text-to-speech models. */
-function speakLive(name, voice, style, text, timeoutMs = 30000) {
+function speakLive(name, voice, style, text, allowed, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`${base().replace(/^http/, 'ws')}/realtime?model=${encodeURIComponent(name)}`, { headers: auth() });
     const chunks = [];
@@ -220,6 +219,8 @@ function speakLive(name, voice, style, text, timeoutMs = 30000) {
     };
     const timer = setTimeout(() => finish(new Error('/realtime timed out')), timeoutMs);
     ws.addEventListener('open', () => {
+      if (over) return;
+      if (!allowed()) return finish(new Error('Speech permission changed'));
       const send = (event) => ws.send(JSON.stringify(event));
       send({
         type: 'session.update',
@@ -249,7 +250,7 @@ function speakLive(name, voice, style, text, timeoutMs = 30000) {
 }
 
 /** Returns { mime, data: Buffer } with the text spoken by the character, or null. */
-async function speak(characterId, text) {
+async function speak(characterId, text, allowed = () => true) {
   const c = byId[characterId];
   const name = model('speech', 'OPENAI_TTS_MODEL');
   const voice = VOICES[characterId] || 'marin';
@@ -257,11 +258,12 @@ async function speak(characterId, text) {
     `Speak as ${c.name}, ${c.age}, ${c.role.toLowerCase()}, leaving a relaxed, warm voice message for someone they like.`;
   try {
     if (/realtime/.test(name)) {
-      const { pcm, said } = await speakLive(name, LIVE_VOICE[voice] || voice, style, text);
+      const { pcm, said } = await speakLive(name, LIVE_VOICE[voice] || voice, style, text, allowed);
       // A live model can wander off and answer the line instead of reading it. Then the reply goes out as text.
       if (said && saidShare(text, said) < 0.7) throw new Error('/realtime did not read the line as written');
       return pcm.length ? { mime: 'audio/wav', data: wav(pcm) } : null;
     }
+    if (!allowed()) return null;
     const res = await post('/audio/speech', { model: name, voice, input: text, instructions: style, response_format: 'mp3' }, 30000);
     const data = Buffer.from(await res.arrayBuffer());
     return data.length ? { mime: 'audio/mpeg', data } : null;
@@ -272,4 +274,9 @@ async function speak(characterId, text) {
 }
 
 /** The AI the app uses, or null when no key is configured. */
-export const envAi = () => (process.env.OPENAI_API_KEY ? { reply, picture, transcribe, speak } : null);
+export function envAi() {
+  if (!process.env.OPENAI_API_KEY) return null;
+  const endpoint = new URL(base());
+  const provider = endpoint.origin === 'https://api.openai.com' ? 'OpenAI' : endpoint.origin;
+  return { reply, picture, transcribe, speak, provider };
+}

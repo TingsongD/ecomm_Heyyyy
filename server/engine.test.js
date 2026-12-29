@@ -24,3 +24,15 @@ test('the answer steps out of the story, gives a number to call, and stays gentl
   }
   assert.equal(new Set(next.map((p) => p.messages[0].text)).size, 3);
 });
+
+test('repeating free text cannot earn points through a different reply branch', () => {
+  const state = {};
+  const score = (text) => planReply('juno', state, { text }).delta;
+  assert.equal(score('You are so funny!'), 2);
+  assert.ok(score('what is your favourite song?') > 0);
+  assert.equal(score('YOU are  so funny...'), 0);
+  assert.equal(score('what is your favourite song'), 0);
+  for (let i = 0; i < 25; i++) assert.equal(score('You are so funny!'), 0);
+  assert.equal(score('shut up'), -4);
+  assert.equal(score('shut up'), -4);
+});

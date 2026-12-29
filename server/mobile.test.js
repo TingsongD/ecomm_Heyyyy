@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { playerClient } from './test-player.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { openDb } from './db.js';
@@ -14,7 +15,7 @@ async function appClient({ ai = null, push = null } = {}) {
   const server = app.listen(0);
   const base = `http://localhost:${server.address().port}`;
   let token = '';
-  const call = async (method, url, body, headers = {}) => {
+  const call = playerClient(async (method, url, body, headers = {}) => {
     const res = await fetch(base + url, {
       method,
       headers: { 'Content-Type': 'application/json', Origin: 'capacitor://localhost', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
@@ -23,7 +24,7 @@ async function appClient({ ai = null, push = null } = {}) {
     const t = res.headers.get('x-wl-token');
     if (t) token = t;
     return { status: res.status, headers: res.headers, body: await res.json().catch(() => ({})) };
-  };
+  });
   return { call, db, base, token: () => token, close: () => { server.close(); server.closeAllConnections(); } };
 }
 
@@ -51,9 +52,10 @@ test('the apps sign in with a token header, and only app origins get CORS', asyn
     const again = await c.call('GET', '/api/me');
     assert.equal(again.body.me.name, 'Kai', 'the same person on the next call');
     assert.equal(again.headers.get('x-wl-token'), null, 'no new token once signed in');
-    // A made-up token makes a new person rather than reaching someone else.
+    // Stale credentials must never replace a working profile.
     const stranger = await c.call('GET', '/api/me', undefined, { Authorization: `Bearer ${'0'.repeat(32)}` });
-    assert.equal(stranger.body.me.onboarded, false);
+    assert.equal(stranger.status, 401);
+    assert.equal(stranger.headers.get('x-wl-token'), null);
   } finally { c.close(); }
 });
 
@@ -63,7 +65,8 @@ test('deleting my data removes the person and everything they made', async () =>
     const match = await startChat(c);
     await c.call('POST', `/api/chat/${match.id}/send`, { text: 'hello there' });
     await settle();
-    const id = c.token();
+    const { id } = c.db.prepare('SELECT id FROM users').get();
+    assert.notEqual(id, c.token());
     c.db.prepare('INSERT INTO picture_log (user_id, at) VALUES (?, ?)').run(id, Date.now());
     c.db.prepare('INSERT INTO offer_codes (offer_id, code, user_id, at) VALUES (1, ?, ?, ?)').run('ONCE-ONLY', id, Date.now());
     assert.equal((await c.call('DELETE', '/api/me')).status, 200);
@@ -186,4 +189,57 @@ test('push sign-in tokens are valid JWTs', async () => {
   assert.equal(JSON.parse(calls[1].init.body).message.data.matchId, '3');
   const assertion = new URLSearchParams(calls[0].init.body).get('assertion').split('.');
   assert.ok(crypto.verify('sha256', Buffer.from(`${assertion[0]}.${assertion[1]}`), rsa.publicKey, Buffer.from(assertion[2], 'base64url')));
+});
+
+test('default onboarding uses scripts and enabling AI never uploads earlier messages or pictures', async () => {
+  const histories = [];
+  const c = await appClient({ ai: { reply: async (id, history) => {
+    histories.push(history);
+    return { text: 'Fine.' };
+  } } });
+  try {
+    const m = await startChat(c);
+    const send = async (body) => {
+      assert.equal((await c.call('POST', `/api/chat/${m.id}/send`, body)).status, 200);
+      await settle();
+    };
+    assert.equal((await c.call('GET', '/api/me')).body.me.aiOk, false);
+    await send({ text: 'private caption', image: 'data:image/png;base64,AQID' });
+    assert.equal(histories.length, 0);
+    await c.call('POST', '/api/settings', { aiOk: true });
+    await send({ text: 'first public message' });
+    assert.deepEqual(histories[0].map((h) => h.text), ['first public message']);
+    await c.call('POST', '/api/settings', { aiOk: false });
+    await send({ text: 'another private message' });
+    await c.call('POST', '/api/onboarding', { name: 'Kai', aiOk: true });
+    await send({ text: 'fresh start' });
+    assert.equal(histories.length, 2);
+    assert.deepEqual(histories[1].map((h) => h.text), ['fresh start']);
+    assert.ok(histories.flat().every((h) => !h.image));
+    assert.ok((await c.call('GET', `/api/chat/${m.id}/messages`)).body.messages.some((m) => m.text === 'private caption'));
+  } finally { c.close(); }
+});
+
+test('revoking consent cancels follow-up speech and pictures, even after a quick re-enable', async () => {
+  let release;
+  const waiting = new Promise((r) => { release = r; });
+  let media = 0;
+  const c = await appClient({ ai: {
+    transcribe: async () => 'send me a photo',
+    reply: async () => { await waiting; return { text: 'Old reply', photo: 'a photo' }; },
+    speak: async () => { media += 1; },
+    picture: async () => { media += 1; },
+  } });
+  try {
+    const m = await startChat(c, { aiOk: true });
+    const r = await c.call('POST', `/api/chat/${m.id}/send`, { voice: 'data:audio/webm;base64,AQID' });
+    assert.equal(r.status, 200);
+    await c.call('POST', '/api/settings', { aiOk: false });
+    await c.call('POST', '/api/settings', { aiOk: true });
+    release();
+    await settle();
+    assert.equal(media, 0);
+    assert.equal(c.db.prepare('SELECT COUNT(*) AS n FROM picture_log').get().n, 0);
+    assert.equal(c.db.prepare('SELECT COUNT(*) AS n FROM pending_replies').get().n, 0);
+  } finally { release(); c.close(); }
 });

@@ -1,5 +1,8 @@
 // Scripted reply engine. Each character has its own lines; shared pools cover common intents.
 // If OPENAI_API_KEY is set, free-text replies are written by a model instead (see ai.js).
+import { createHash, randomUUID } from 'node:crypto';
+import { CRISIS_LINES } from './support.js';
+export { isCrisis } from './support.js';
 import { byId } from './characters.js';
 import { EXTRA, LEVELED } from './lines.js';
 
@@ -37,13 +40,6 @@ const SHARED = {
   askBack: ['What about you?', 'Your turn.', 'And you?'],
 };
 
-// Someone talking about hurting themselves gets a plain, human answer that leaves the story, whoever they are chatting with.
-const CRISIS = /\b(kill(ing)? myself|suicid(e|al)|end(ing)? my (own )?life|end it all|(want|going|ready) to die|wanna die|(hurt(ing)?|harm(ing)?|cut(ting)?) myself on purpose|(want|going|need) to (hurt|harm|cut) myself|self[- ]?harm(ing)?|(don['’]?t|do not) want to (live|be alive|exist)( any ?more)?|better off dead)\b(?! (of|from) (laugh|embarrass|shame|bored))/i;
-export const isCrisis = (text) => CRISIS.test(text || '');
-const CRISIS_LINES = [
-  'I’m stepping out of the story for a moment, because this matters more. I’m glad you told me. If you might hurt yourself, please call or text 988 now if you’re in the US or Canada, or your local emergency number anywhere else. Is there someone who can be with you right now?',
-  'I’m still here, and I’m taking this seriously. I’m a character in a game, so please reach a real person too: call or text 988 in the US or Canada, or your local emergency number. You don’t have to know what to say. Who could you call first?',
-];
 /** The next thing to say to someone in crisis. No points, prompts or photos come with it. */
 export function planCrisis(state) {
   const text = CRISIS_LINES[Math.min(state.crisis || 0, CRISIS_LINES.length - 1)];
@@ -105,13 +101,12 @@ export function detectIntent(text) {
 export function planReply(characterId, state, { text, choiceId, name, level = 0 }) {
   const c = byId[characterId];
   state.used ||= [];
-  state.userCount = (state.userCount || 0) + 1;
   state.promptIdx ||= 0;
   const out = [];
   let delta = 1;
   if (state.care > 0) {
     state.care -= 1;
-    return { messages: [{ kind: 'text', text: CARE_LINES[2 - state.care] }], delta };
+    return { messages: [{ kind: 'text', text: CARE_LINES[2 - state.care] }], delta: 0 };
   }
 
   const pending = state.pending;
@@ -162,26 +157,34 @@ export function planReply(characterId, state, { text, choiceId, name, level = 0 
       out.push({ kind: 'text', text: pick(SHARED.short, state.used) });
       delta = 0;
     } else {
-      // Saying the same thing again earns nothing, however long it is.
-      const said = text.toLowerCase().replace(/[\p{P}\s]+/gu, ' ').trim();
-      delta = state.said === said ? 0 : 1;
-      state.said = said;
       out.push({ kind: 'text', text: pick(defaults, state.used) });
     }
   }
 
+  // Apply the repeat rule to every free-text intent, including compliments,
+  // questions and topics. Do not turn repeated abuse into a free pass.
+  if (!choice) {
+    const phrase = text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\p{Cf}\s]+/gu, ' ').trim();
+    const key = createHash('sha256').update(phrase).digest('hex');
+    const recent = state.recent || [];
+    const repeated = !phrase || phrase === state.said || recent.includes(key);
+    state.recent = [key, ...recent.filter((k) => k !== key)].slice(0, 32);
+    delete state.said;
+    if (repeated) return { messages: out, delta: Math.min(delta, 0), repeated: true };
+  }
+
   // Beats layered on top of the direct reply.
-  const n = state.userCount;
+  const n = state.userCount = (state.userCount || 0) + 1;
   if (n >= 4 && !state.postcardSent && delta >= 0) {
     state.postcardSent = true;
     out.push({ kind: 'postcard', text: c.postcard.caption, meta: { scene: c.postcard.scene, locked: true } });
   } else if (n % 3 === 0 && state.promptIdx < c.prompts.length && delta >= 0) {
     const idx = state.promptIdx++;
-    state.pending = { prompt: idx };
+    state.pending = { prompt: idx, id: randomUUID() };
     out.push({
       kind: 'text',
       text: c.prompts[idx].q,
-      meta: { choices: c.prompts[idx].choices.map((ch, i) => ({ id: i, text: ch.text })) },
+      meta: { choices: c.prompts[idx].choices.map((ch, i) => ({ id: `${state.pending.id}.${i}`, text: ch.text })) },
     });
   } else if (!choice && delta > 0 && n % 2 === 0) {
     const unused = c.questions.filter((q) => !state.used.includes(q));
