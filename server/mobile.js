@@ -8,8 +8,45 @@ import { firstName } from './characters.js';
 import { str } from './http.js';
 
 // capacitor://localhost is the iPhone app, https://localhost the Android app. APP_ORIGINS adds more, comma separated.
-const APP_ORIGINS = ['capacitor://localhost', 'https://localhost', 'http://localhost', 'ionic://localhost'];
+// In non-production environments http://localhost is also allowed for local dev and CI smoke flows.
+const PROD_APP_ORIGINS = ['capacitor://localhost', 'https://localhost'];
+const DEV_APP_ORIGINS = ['http://localhost'];
+const CUSTOM_SCHEME_ORIGIN = /^(capacitor|ionic):\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::(\d{1,5}))?$/i;
 export const TOKEN_HEADER = 'X-WL-Token';
+
+function normalizeOrigin(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s === '*') return null;
+  const custom = CUSTOM_SCHEME_ORIGIN.exec(s);
+  if (custom) {
+    const [, scheme, host, port] = custom;
+    if (port !== undefined) {
+      if (port.startsWith('0')) return null;
+      const n = Number(port);
+      if (n < 1 || n > 65535) return null;
+    }
+    return `${scheme.toLowerCase()}://${host.toLowerCase()}${port ? `:${port}` : ''}`;
+  }
+  const sep = s.indexOf('://');
+  if (sep < 1 || /[/?#\\]/.test(s.slice(sep + 3))) return null;
+  try {
+    const url = new URL(s);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && url.origin !== 'null') {
+      return url.origin;
+    }
+  } catch {}
+  return null;
+}
+
+export function parseAppOrigins(extra = process.env.APP_ORIGINS, { nodeEnv = process.env.NODE_ENV } = {}) {
+  const defaults = nodeEnv === 'production' ? PROD_APP_ORIGINS : [...PROD_APP_ORIGINS, ...DEV_APP_ORIGINS];
+  const allowed = new Set(defaults);
+  for (const part of String(extra || '').split(',')) {
+    const origin = normalizeOrigin(part);
+    if (origin) allowed.add(origin);
+  }
+  return allowed;
+}
 export const REPORT_REASONS = ['sexual', 'hateful', 'violent', 'self_harm', 'minor', 'scam', 'other'];
 // Rows that limits and one-time codes depend on stay, under an anonymous id, so a deleted user's codes are not handed out again.
 const KEEP_COUNTS = new Set(['picture_log', 'offer_grants', 'ai_log', 'offer_codes']);
@@ -20,10 +57,11 @@ export function bearer(req) {
   return m?.[1] || null;
 }
 
-export function mobileCors(app, extra = process.env.APP_ORIGINS) {
-  const allowed = new Set([...APP_ORIGINS, ...String(extra || '').split(',').map((s) => s.trim()).filter(Boolean)]);
+export function mobileCors(app, extra = process.env.APP_ORIGINS, { nodeEnv = process.env.NODE_ENV } = {}) {
+  const allowed = parseAppOrigins(extra, { nodeEnv });
   app.use(['/api', '/privacy', '/terms'], (req, res, next) => {
     const origin = req.headers.origin;
+    res.vary('Origin');
     if (origin && allowed.has(origin)) {
       req.appOrigin = true;
       res.set({
@@ -32,9 +70,10 @@ export function mobileCors(app, extra = process.env.APP_ORIGINS) {
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Expose-Headers': TOKEN_HEADER,
         'Access-Control-Max-Age': '7200',
-        Vary: 'Origin',
       });
       if (req.method === 'OPTIONS') return res.status(204).end();
+    } else if (origin && req.method === 'OPTIONS') {
+      return res.status(403).end();
     }
     next();
   });

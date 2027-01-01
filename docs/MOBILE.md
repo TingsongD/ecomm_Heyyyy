@@ -48,7 +48,7 @@ Each command runs `cap:sync` again, so keep the environment variables set in tha
 
 | Variable | Meaning |
 | --- | --- |
-| `APP_ORIGINS` | Extra allowed origins, comma separated. `capacitor://localhost` and `https://localhost` are always allowed. |
+| `APP_ORIGINS` | Extra allowed exact origins, comma separated (valid scheme/host casing and default `:443`/`:80` ports are normalized; wildcards `*`, credentials, paths/queries/fragments, and malformed hosts/ports are ignored). `capacitor://localhost` and `https://localhost` are always allowed; `http://localhost` is allowed only when `NODE_ENV !== 'production'` (for local dev and CI smoke flows). Legacy Ionic WebView clients are not allowed by default and can opt in with `APP_ORIGINS=ionic://localhost`. |
 | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` | Apple push key (.p8 text or path), its id, team id and bundle id. `APNS_SANDBOX=1` for development builds. |
 | `FCM_SERVICE_ACCOUNT` | Firebase service account JSON (text or path) for Android push. |
 
@@ -68,7 +68,7 @@ The [test workflow](../.github/workflows/test.yml) runs `npm test` on Node 22 fo
 | `ios` | Simulator build, launch and screenshot. |
 | `ios-release` | Signed IPA only on a manual release run. TestFlight upload is a separate option on that run. |
 
-The emulator and simulator use localhost with push disabled. Test notification permission after the first match on a configured device. Background all clients for that player, send a test reply and check that tapping the notification opens the intended chat.
+The emulator and simulator use localhost with push disabled. On iOS, the Debug configuration uses `ios/App/App/Info-Debug.plist` (which enables `NSAllowsLocalNetworking` for simulator smoke tests), while Release builds use `ios/App/App/Info.plist` with standard App Transport Security (HTTPS only, no local-network exception). Test notification permission after the first match on a configured device. Background all clients for that player, send a test reply and check that tapping the notification opens the intended chat.
 
 ## Before signing
 
