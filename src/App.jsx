@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { classifyStartupError, createStartController, shouldAutoRetryOnline } from './api-client.js';
 import { Avatar, Icon, Rise } from './Art.jsx';
 import Discover from './Discover.jsx';
 import Chat from './Chat.jsx';
@@ -172,6 +173,8 @@ export default function App() {
   const latestWallet = useRef(0);
   const player = useRef(null);
   const refreshSeq = useRef(0);
+  const startCtrl = useRef(null);
+  if (!startCtrl.current) startCtrl.current = createStartController();
   const setWallet = useCallback((wallet) => {
     if (wallet.now < latestWallet.current) return;
     latestWallet.current = wallet.now;
@@ -219,25 +222,25 @@ export default function App() {
   const upsertMatch = useCallback((match) => setMatches((list) => withMatch(list, match)), []);
 
   const start = useCallback(() => {
-    setOffline(false);
-    api('/me').then((d) => {
+    startCtrl.current.run(async () => {
+      setOffline(false);
+      const d = await api('/me');
       setBoot(d);
       takeMe(d.me);
-      return d.me.onboarded ? api('/matches') : { matches: [] };
-    }).then((d) => {
-      setMatches(d.matches);
+      const m = d.me.onboarded ? await api('/matches') : { matches: [] };
+      setMatches(m.matches);
       // A reply that was on its way before a reload still shows as typing.
-      setTyping(typingOf(d.matches));
+      setTyping(typingOf(m.matches));
       const at = readView();
-      const known = at.name === 'discover' || (at.name === 'chat' && d.matches.some((m) => m.id === at.id));
-      if (!known) setView(d.matches.length ? { name: 'chat', id: d.matches[0].id } : { name: 'discover' }, true);
-    }).catch((e) => setOffline(e.status === 401 ? 'expired' : true));
+      const known = at.name === 'discover' || (at.name === 'chat' && m.matches.some((x) => x.id === at.id));
+      if (!known) setView(m.matches.length ? { name: 'chat', id: m.matches[0].id } : { name: 'discover' }, true);
+    }, (e) => setOffline(classifyStartupError(e)));
   }, []);
   // The app's own start screen takes over from the phone's as soon as it is drawn. Waiting for the server here left
   // people on a frozen splash screen when the connection was bad.
   useEffect(() => { hideSplash(); start(); }, [start]);
   useEffect(() => {
-    if (!offline) return undefined;
+    if (!shouldAutoRetryOnline(offline)) return undefined;
     window.addEventListener('online', start);
     return () => window.removeEventListener('online', start);
   }, [offline, start]);
@@ -300,13 +303,19 @@ export default function App() {
   }, [me?.onboarded, foreground, refreshMe]);
 
   if (offline) {
+    const title = offline === 'storage' ? 'Sign-in could not be saved'
+      : offline === 'expired' ? 'Sign-in unavailable'
+      : "Can't reach Wavelength";
+    const body = offline === 'storage' ? 'Your device could not save sign-in credentials. Check device storage; reopening the app may create a separate profile.'
+      : offline === 'expired' ? 'Try reconnecting before starting a separate profile. A new profile cannot recover earlier chats.'
+      : 'Check your connection and try again.';
     return (
       <main className="onboard">
         <div className="onboard-card">
           <div className="brand brand-lg"><Icon.logo width="44" height="44" /> Wavelength</div>
-          <h1>{offline === 'expired' ? 'Sign-in unavailable' : "Can't reach Wavelength"}</h1>
-          <p className="muted">{offline === 'expired' ? 'Try reconnecting before starting a separate profile. A new profile cannot recover earlier chats.' : 'Check your connection and try again.'}</p>
-          <button className="btn primary big" onClick={start}>Try again</button>
+          <h1>{title}</h1>
+          <p className="muted">{body}</p>
+          {offline !== 'storage' && <button className="btn primary big" onClick={start}>Try again</button>}
           {offline === 'expired' && <button className="btn" onClick={async () => {
             if (!window.confirm('Start a separate profile on this device?')) return;
             try {
