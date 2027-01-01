@@ -64,7 +64,36 @@ export const ASKS_PICTURE = /\b(?:photos?|pics?|selfies?|snapshots?|show me (?:y
 const CSP = ["default-src 'self'", "img-src 'self' data: blob:", "media-src 'self' data: blob:", "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const MAX_STREAMS = 6;
-const isHttps = (req) => req.secure || req.headers['x-forwarded-proto'] === 'https';
+// Relies on Express's trust proxy setting so untrusted direct clients cannot spoof X-Forwarded-Proto.
+const isHttps = (req) => Boolean(req.secure);
+
+export function parseTrustProxy(raw) {
+  if (raw === undefined || raw === null || raw === false) return false;
+  if (raw === true) throw new Error('TRUST_PROXY must be an explicit hop count or proxy subnet/IP list, not true.');
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 0) {
+      throw new Error('TRUST_PROXY hop count must be a non-negative safe integer.');
+    }
+    return raw === 0 ? false : raw;
+  }
+  const value = String(raw).trim();
+  const lower = value.toLowerCase();
+  if (!value || lower === 'false' || lower === 'off' || value === '0') return false;
+  if (lower === 'true' || value === '*') {
+    throw new Error('TRUST_PROXY must be an explicit hop count or proxy subnet/IP list, not a wildcard.');
+  }
+  if (/^-\d+$/.test(value)) {
+    throw new Error('TRUST_PROXY hop count must be a non-negative safe integer.');
+  }
+  if (/^\d+$/.test(value)) {
+    const n = Number(value);
+    if (!Number.isSafeInteger(n)) {
+      throw new Error('TRUST_PROXY hop count must be a non-negative safe integer.');
+    }
+    return n === 0 ? false : n;
+  }
+  return value;
+}
 /** One home or office: a whole IPv6 network counts as one address, since a single device can use many of them. */
 function network(ip) {
   if (!ip.includes(':')) return ip;
@@ -79,16 +108,17 @@ function network(ip) {
 }
 const hash = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return h >>> 0; };
 
-export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD, push = envPush(), appOrigins } = {}) {
+export function createApp(db, { pace = 1, staticDir, ai: baseAi = envAi(), adminPassword = process.env.ADMIN_PASSWORD, push = envPush(), appOrigins, trustProxy = process.env.TRUST_PROXY, nodeEnv = process.env.NODE_ENV } = {}) {
   const app = express();
   migrateMobile(db);
   migrateSessions(db);
   // The store apps call the API from their own origin.
-  mobileCors(app, appOrigins);
+  mobileCors(app, appOrigins, { nodeEnv });
   app.disable('x-powered-by');
   // Behind a proxy set TRUST_PROXY for the verified chain so req.ip and req.secure are the visitor's.
-  if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
-  let warned = !!process.env.TRUST_PROXY;
+  const proxySetting = parseTrustProxy(trustProxy);
+  app.set('trust proxy', proxySetting);
+  let warned = Boolean(proxySetting);
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff',

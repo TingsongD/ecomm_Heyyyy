@@ -192,7 +192,7 @@ export function setupAdmin(app, db, { RULES, password = process.env.ADMIN_PASSWO
       attempts.set(caller(req), [...mine, Date.now()]);
       return res.status(401).json({ error: 'That password is not right.' });
     }
-    const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    const https = Boolean(req.secure);
     const token = crypto.randomBytes(32).toString('hex');
     sessions.set(token, Date.now() + SESSION_MS);
     res.setHeader('Set-Cookie', `wl_admin=${token}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Strict${https ? '; Secure' : ''}`);
