@@ -336,6 +336,15 @@ test('only a signed-in moderator can inspect the exact open report attachment', 
   }
 });
 
+test('signing checks require both origin settings before parsing URLs', async () => {
+  for (const value of [undefined, '', ' \t ']) {
+    await assert.rejects(checkRelease({ VITE_API_BASE: value, RELEASE_API_ORIGIN: 'not a URL' }, assert.fail),
+      /Set VITE_API_BASE to the public HTTPS origin/);
+    await assert.rejects(checkRelease({ VITE_API_BASE: 'not a URL', RELEASE_API_ORIGIN: value }, assert.fail),
+      /Set RELEASE_API_ORIGIN to the approved public HTTPS origin/);
+  }
+});
+
 test('signing checks require the approved HTTPS service and reject redirects and generic JSON', async () => {
   const base = 'https://wavelength.fixture.org';
   const env = { VITE_API_BASE: base, RELEASE_API_ORIGIN: base };

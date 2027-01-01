@@ -22,14 +22,19 @@ const leaveOutPortraits = {
   },
 };
 
-export default defineConfig(({ mode }) => ({
-  plugins: [react(), preloadFonts, ...(mode === 'app' ? [leaveOutPortraits, {
-    name: 'android-push-marker',
-    generateBundle() {
-      if (loadEnv(mode, process.cwd(), 'VITE_').VITE_PUSH === '1') {
-        this.emitFile({ type: 'asset', fileName: 'push-enabled.txt', source: '1' });
-      }
-    },
-  }] : [])],
-  server: { port: 5173, proxy: { '/api': 'http://localhost:3000', '/admin-api': 'http://localhost:3000' } },
-}));
+export default defineConfig(({ command, mode }) => {
+  if (command === 'build' && mode === 'app' && !loadEnv(mode, process.cwd(), 'VITE_').VITE_API_BASE?.trim()) {
+    throw new Error('Set VITE_API_BASE to the Wavelength API URL before building the native app.');
+  }
+  return {
+    plugins: [react(), preloadFonts, ...(mode === 'app' ? [leaveOutPortraits, {
+      name: 'android-push-marker',
+      generateBundle() {
+        if (loadEnv(mode, process.cwd(), 'VITE_').VITE_PUSH === '1') {
+          this.emitFile({ type: 'asset', fileName: 'push-enabled.txt', source: '1' });
+        }
+      },
+    }] : [])],
+    server: { port: 5173, proxy: { '/api': 'http://localhost:3000', '/admin-api': 'http://localhost:3000' } },
+  };
+});

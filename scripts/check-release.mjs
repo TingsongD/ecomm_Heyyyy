@@ -13,8 +13,14 @@ function origin(value) {
 }
 
 export async function checkRelease(env, request = fetch) {
+  if (!env.VITE_API_BASE?.trim()) {
+    throw new Error('Set VITE_API_BASE to the public HTTPS origin of your deployed Wavelength API.');
+  }
+  if (!env.RELEASE_API_ORIGIN?.trim()) {
+    throw new Error('Set RELEASE_API_ORIGIN to the approved public HTTPS origin of your deployed Wavelength API.');
+  }
   const base = origin(env.VITE_API_BASE);
-  if (!env.RELEASE_API_ORIGIN || base !== origin(env.RELEASE_API_ORIGIN)) {
+  if (base !== origin(env.RELEASE_API_ORIGIN)) {
     throw new Error('API_BASE must match the approved RELEASE_API_ORIGIN.');
   }
   for (const page of ['terms', 'privacy']) {
