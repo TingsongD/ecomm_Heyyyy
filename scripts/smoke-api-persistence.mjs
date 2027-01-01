@@ -235,6 +235,90 @@ async function runInstrumentationControl(browser) {
   }
 }
 
+async function installFirstMeAbortRoute(page, expectedOrigin) {
+  const stats = { aborted: 0, forwarded: 0, unexpectedMethod: 0 };
+  await page.route('**/*', (route) => {
+    const req = route.request();
+    let parsed;
+    try { parsed = new URL(req.url()); } catch { return route.fallback(); }
+    if (parsed.origin !== expectedOrigin || parsed.pathname !== '/api/me') {
+      return route.fallback();
+    }
+    if (req.method() !== 'GET') {
+      stats.unexpectedMethod += 1;
+      return route.abort('failed');
+    }
+    if (stats.aborted === 0) {
+      stats.aborted += 1;
+      return route.abort('failed');
+    }
+    stats.forwarded += 1;
+    return route.fallback();
+  });
+  return stats;
+}
+
+async function runAbortRouteControl(browser) {
+  let ctrlServerMe = 0;
+  let otherHits = 0;
+  const sc = await startStubServer((req, res, url) => {
+    if (url.pathname === '/api/ctrl-blank') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><html><body>ctrl-abort</body></html>');
+    }
+    if (url.pathname === '/api/other') {
+      otherHits += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ other: true }));
+    }
+    if (url.pathname === '/api/me') {
+      ctrlServerMe += 1;
+      if (ctrlServerMe === 1) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true }));
+      }
+      res.writeHead(500);
+      return res.end();
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  let cc;
+  try {
+    const opened = await openIsolatedPage(browser, { failSet: false });
+    cc = opened.context;
+    const pc = opened.page;
+    const navRes = await pc.goto(`${sc.baseUrl}/api/ctrl-blank`);
+    assert.ok(navRes && navRes.status() === 200, 'abort control navigation must return HTTP 200');
+    assert.ok((navRes.headers()['content-type'] || '').includes('text/html'), 'abort control navigation must return HTML');
+    assert.equal(new URL(pc.url()).origin, sc.baseUrl, 'abort control must stay same-origin');
+    const routeStats = await installFirstMeAbortRoute(pc, sc.baseUrl);
+    const firstRejected = await pc.evaluate(async () => {
+      try { await fetch('/api/me'); return false; } catch { return true; }
+    });
+    assert.equal(firstRejected, true, 'abort control: first GET /api/me must reject at fetch layer');
+    assert.equal(routeStats.aborted, 1);
+    assert.equal(routeStats.forwarded, 0);
+    assert.equal(ctrlServerMe, 0, 'abort control: first aborted /api/me must not reach server');
+    const secondStatus = await pc.evaluate(async () => (await fetch('/api/me')).status);
+    assert.equal(secondStatus, 200, 'abort control: second GET /api/me must forward and return 200');
+    assert.equal(routeStats.forwarded, 1);
+    assert.equal(ctrlServerMe, 1);
+    const otherStatus = await pc.evaluate(async () => (await fetch('/api/other')).status);
+    assert.equal(otherStatus, 200, 'abort control: unmatched /api/other must bypass abort route');
+    assert.equal(otherHits, 1);
+    assert.equal(routeStats.aborted, 1);
+    assert.equal(routeStats.forwarded, 1);
+    const thirdStatus = await pc.evaluate(async () => (await fetch('/api/me')).status);
+    assert.equal(thirdStatus, 500, 'abort control: extra GET /api/me must receive 500');
+    assert.equal(ctrlServerMe, 2);
+    assert.equal(routeStats.unexpectedMethod, 0);
+  } finally {
+    await closeQuiet(() => cc?.close());
+    await closeQuiet(() => sc.close());
+  }
+}
+
 async function closeQuiet(fn) {
   try { await fn(); } catch {}
 }
@@ -247,6 +331,7 @@ async function main() {
   try {
     // 0. Non-vacuous calibration control for fetch / Playwright / server telemetry (isolated context & server)
     await runInstrumentationControl(browser);
+    await runAbortRouteControl(browser);
 
     // 1. Storage failure screen, loud Preferences.set assertion, & no online auto-retry
     let meCalls = 0;
@@ -291,20 +376,16 @@ async function main() {
       await closeQuiet(() => s1.close());
     }
 
-    // 2. Non-vacuous overlapping start() triggers with deterministic server-arrival sync
+    // 2. Non-vacuous overlapping start() triggers with deterministic fetch-level first-abort & gated retry
     let meCalls2 = 0;
-    let releaseSecond = null;
-    const secondArrived = deferred();
+    let releaseRetry = null;
+    const retryArrived2 = deferred();
     const s2 = await startStubServer((req, res, url) => {
       if (url.pathname === '/api/me') {
         meCalls2 += 1;
         if (meCalls2 === 1) {
-          req.socket.destroy();
-          return;
-        }
-        if (meCalls2 === 2) {
-          secondArrived.resolve();
-          releaseSecond = () => {
+          retryArrived2.resolve();
+          releaseRetry = () => {
             if (!res.writableEnded) {
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ me: { onboarded: false, playerId: 'p2', wallet: { now: Date.now() } }, interests: [], rules: { regenMs: 60000 } }));
@@ -323,28 +404,38 @@ async function main() {
       const opened = await openIsolatedPage(browser, { failSet: false });
       c2 = opened.context;
       const p2 = opened.page;
+      const routeStats = await installFirstMeAbortRoute(p2, s2.baseUrl);
       try {
         await p2.goto(s2.baseUrl);
         await p2.getByRole('heading', { name: "Can't reach Wavelength" }).waitFor();
-        assert.equal(meCalls2, 1);
+        assert.equal(routeStats.aborted, 1, 'initial GET /api/me must be aborted at fetch layer');
+        assert.equal(routeStats.forwarded, 0);
+        assert.equal(routeStats.unexpectedMethod, 0);
+        assert.equal(meCalls2, 0, 'aborted initial /api/me must not reach server');
+        assert.equal(await p2.evaluate(() => window.__diagFetchMe), 1);
         await p2.evaluate(() => {
           const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Try again');
           btn.click();
           btn.click();
           window.dispatchEvent(new Event('online'));
         });
-        await withTimeout(secondArrived.promise, 5000, 'second /api/me arrival');
+        await withTimeout(retryArrived2.promise, 5000, 'retry /api/me arrival');
         await p2.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 100))));
-        assert.equal(meCalls2, 2, 'single-flight guard must allow exactly one retry /me');
-        releaseSecond?.();
+        assert.equal(routeStats.aborted, 1);
+        assert.equal(routeStats.forwarded, 1, 'single-flight guard must forward exactly one retry /me');
+        assert.equal(routeStats.unexpectedMethod, 0);
+        assert.equal(meCalls2, 1, 'single-flight guard must allow exactly one retry /me at server');
+        releaseRetry?.();
         await p2.getByRole('button', { name: "Let's go" }).waitFor();
-        assert.equal(meCalls2, 2, 'no extra /me after onboarding');
+        assert.equal(meCalls2, 1, 'no extra /me after onboarding');
+        assert.equal(routeStats.forwarded, 1);
+        assert.equal(routeStats.unexpectedMethod, 0);
       } catch (err) {
         await logBoundedFailureDiag('scenario2', p2, meCalls2, s2, opened);
         throw err;
       }
     } finally {
-      releaseSecond?.();
+      releaseRetry?.();
       await closeQuiet(() => c2?.close());
       await closeQuiet(() => s2.close());
     }
