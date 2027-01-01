@@ -49,8 +49,14 @@ function assertRegularFile(filePath, label) {
 }
 
 function assertNotSameFile(srcPath, dstPath, message) {
-  if (path.resolve(srcPath) === path.resolve(dstPath) || canonicalPath(srcPath) === canonicalPath(dstPath)) {
-    throw new Error(message);
+  const srcResolved = path.resolve(srcPath);
+  const dstResolved = path.resolve(dstPath);
+  const srcCanonical = canonicalPath(srcPath);
+  const dstCanonical = canonicalPath(dstPath);
+  for (const suffix of SIDECAR_SUFFIXES) {
+    if (dstResolved === `${srcResolved}${suffix}` || dstCanonical === `${srcCanonical}${suffix}`) {
+      throw new Error(message);
+    }
   }
   // Detect hardlinks or symlink aliases when destination already exists.
   if (lstatOrNull(dstPath)) {
@@ -93,15 +99,36 @@ function cleanupOwnedTemp(tmpPath, unlinkFn = fs.unlinkSync) {
   return failures;
 }
 
+const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
+const SQLITE_MIN_HEADER_BYTES = 100;
+
+function assertSqliteHeader(filePath, stat) {
+  if (stat.size < SQLITE_MIN_HEADER_BYTES) {
+    throw new Error(`Database file is empty or truncated (${stat.size} bytes): ${filePath}`);
+  }
+  const header = Buffer.alloc(SQLITE_HEADER_MAGIC.length);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    if (bytesRead < header.length || !header.equals(SQLITE_HEADER_MAGIC)) {
+      throw new Error(`Database file does not have a valid SQLite 3 header: ${filePath}`);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Verifies a SQLite database file read-only using PRAGMA integrity_check and PRAGMA foreign_key_check.
- * Throws if the file is missing, unreadable, corrupt, or has foreign-key violations.
+ * Throws if the file is missing, empty/truncated, non-SQLite, unreadable, corrupt, or has foreign-key violations.
  */
 export function verifyDatabase(filePath) {
   const resolved = assertFilePath(filePath, 'Database path');
-  assertRegularFile(resolved, 'Database file');
+  const stat = assertRegularFile(resolved, 'Database file');
+  assertSqliteHeader(resolved, stat);
   const db = new sqlite.DatabaseSync(resolved, { readOnly: true });
   try {
+    db.exec('PRAGMA busy_timeout = 5000');
     const integrity = db.prepare('PRAGMA integrity_check').all();
     const ok = integrity.length === 1 && integrity[0]?.integrity_check === 'ok';
     if (!ok) {
@@ -118,7 +145,12 @@ export function verifyDatabase(filePath) {
   }
 }
 
-async function copyViaOnlineBackup(sourcePath, destinationPath, label, { unlinkSync = fs.unlinkSync } = {}) {
+async function copyViaOnlineBackup(
+  sourcePath,
+  destinationPath,
+  label,
+  { unlinkSync = fs.unlinkSync, statSync = fs.statSync } = {},
+) {
   const onlineBackup = requireOnlineBackup();
   fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
   const tmpPath = `${destinationPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
@@ -152,7 +184,7 @@ async function copyViaOnlineBackup(sourcePath, destinationPath, label, { unlinkS
       }
       throw err;
     }
-    size = fs.statSync(destinationPath).size;
+    size = statSync(destinationPath).size;
   } catch (err) {
     primaryError = err;
   } finally {
@@ -174,6 +206,9 @@ async function copyViaOnlineBackup(sourcePath, destinationPath, label, { unlinkS
         cleanupErr.cleanupErrors = cleanupFailures;
         primaryError = cleanupErr;
       }
+    } else if (primaryError && published) {
+      primaryError.published = true;
+      primaryError.message = `${primaryError.message} (published=true, destination=${destinationPath})`;
     }
   }
   if (primaryError) throw primaryError;

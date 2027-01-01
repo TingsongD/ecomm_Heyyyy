@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -230,4 +231,112 @@ test('backupDatabase surfaces temp cleanup failures with path and publication st
   assert.ok(errB.message.includes(errB.tempPath));
   assert.equal(fs.existsSync(dstFail), false);
   fs.unlinkSync(errB.tempPath);
+}));
+
+test('backupDatabase surfaces published=true when post-link stat fails even if temp cleanup succeeds', { skip: skipOnlineBackup }, () => withTempDir(async (dir) => {
+  const srcPath = path.join(dir, 'wavelength.db');
+  const outDir = path.join(dir, 'out');
+  const dstPath = path.join(outDir, 'post-link-stat.db');
+  const db = openDb(srcPath);
+  db.prepare('INSERT INTO users (id, name, energy, energy_at, gems, created_at) VALUES (?, ?, 20, 0, 30, 1)')
+    .run('u-4', 'Dana');
+  db.close();
+
+  const failingStat = () => {
+    const err = new Error('simulated stat EIO');
+    err.code = 'EIO';
+    throw err;
+  };
+
+  let caught;
+  await assert.rejects(
+    () => backupDatabase(srcPath, dstPath, { statSync: failingStat }),
+    (e) => { caught = e; return true; },
+  );
+  assert.equal(caught.published, true);
+  assert.match(caught.message, /published=true/);
+  assert.match(caught.message, /simulated stat EIO/);
+  assert.deepEqual(fs.readdirSync(outDir), ['post-link-stat.db']);
+  assert.equal(verifyDatabase(dstPath).ok, true);
+}));
+
+test('verifyDatabase and restoreDatabase reject 0-byte and truncated files', () => withTempDir(async (dir) => {
+  const emptyPath = path.join(dir, 'empty.db');
+  const truncatedPath = path.join(dir, 'truncated.db');
+  const outDir = path.join(dir, 'out');
+  fs.mkdirSync(outDir);
+  fs.writeFileSync(emptyPath, '');
+  fs.writeFileSync(truncatedPath, 'SQLite format 3\0short');
+
+  assert.throws(() => verifyDatabase(emptyPath), /empty or truncated/i);
+  assert.throws(() => verifyDatabase(truncatedPath), /empty or truncated/i);
+  await assert.rejects(() => restoreDatabase(emptyPath, path.join(outDir, 'from-empty.db')), /empty or truncated/i);
+  await assert.rejects(() => restoreDatabase(truncatedPath, path.join(outDir, 'from-trunc.db')), /empty or truncated/i);
+  assert.deepEqual(fs.readdirSync(outDir), []);
+}));
+
+test('backupDatabase rejects publishing to absent source sidecar pathnames including equivalent path spellings', { skip: skipOnlineBackup }, () => withTempDir(async (dir) => {
+  const realDir = path.join(dir, 'real');
+  const symDir = path.join(dir, 'sym');
+  fs.mkdirSync(realDir);
+  fs.symlinkSync(realDir, symDir);
+
+  const srcPath = path.join(realDir, 'wavelength.db');
+  const db = openDb(srcPath);
+  db.close();
+  // Ensure sidecars are absent so rejection is due to source-sidecar protection, not pre-existing files.
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    fs.rmSync(`${srcPath}${suffix}`, { force: true });
+    assert.equal(fs.existsSync(`${srcPath}${suffix}`), false);
+  }
+
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    await assert.rejects(() => backupDatabase(srcPath, `${srcPath}${suffix}`), /must not match the source/i);
+    await assert.rejects(() => backupDatabase(srcPath, path.join(realDir, '.', `wavelength.db${suffix}`)), /must not match the source/i);
+    await assert.rejects(() => backupDatabase(srcPath, path.join(symDir, `wavelength.db${suffix}`)), /must not match the source/i);
+    assert.equal(fs.existsSync(`${srcPath}${suffix}`), false);
+  }
+}));
+
+test('runbook atomic_move_no_clobber fails closed on dangling symlinks and symlink sources and completes same-filesystem swaps', () => withTempDir(async (dir) => {
+  const dataDir = path.join(dir, 'data');
+  const rbDir = path.join(dir, 'data', 'rollback-test');
+  fs.mkdirSync(dataDir);
+  fs.mkdirSync(rbDir, { mode: 0o700 });
+
+  const dbPath = path.join(dataDir, 'wavelength.db');
+  const restoredPath = path.join(dataDir, 'wavelength.restored.db');
+  const db = openDb(dbPath);
+  db.close();
+  fs.copyFileSync(dbPath, restoredPath);
+  fs.writeFileSync(`${dbPath}-wal`, 'mock-wal');
+
+  const atomicMoveCode = `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const [src, dst] = process.argv.slice(1);
+    const s = fs.lstatSync(src);
+    if (s.isSymbolicLink() || !s.isFile()) process.exit(1);
+    const dDir = fs.statSync(path.dirname(dst));
+    if (s.dev !== dDir.dev) process.exit(1);
+    try { fs.lstatSync(dst); process.exit(1); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    fs.linkSync(src, dst);
+    fs.unlinkSync(src);
+  `;
+  const runMove = (src, dst) => spawnSync(process.execPath, ['-e', atomicMoveCode, src, dst], { encoding: 'utf8' });
+
+  const danglingDst = path.join(rbDir, 'dangling.db');
+  fs.symlinkSync(path.join(dir, 'nowhere'), danglingDst);
+  assert.notEqual(runMove(dbPath, danglingDst).status, 0);
+  assert.equal(fs.existsSync(dbPath), true);
+
+  const symSrc = path.join(dataDir, 'sym-src.db');
+  fs.symlinkSync(dbPath, symSrc);
+  assert.notEqual(runMove(symSrc, path.join(rbDir, 'sym-out.db')).status, 0);
+
+  assert.equal(runMove(dbPath, path.join(rbDir, 'wavelength.db')).status, 0);
+  assert.equal(runMove(`${dbPath}-wal`, path.join(rbDir, 'wavelength.db-wal')).status, 0);
+  assert.equal(runMove(restoredPath, dbPath).status, 0);
+  assert.equal(verifyDatabase(dbPath).ok, true);
+  assert.equal(fs.existsSync(path.join(rbDir, 'wavelength.db-wal')), true);
 }));
