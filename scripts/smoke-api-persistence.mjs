@@ -32,8 +32,21 @@ function withTimeout(promise, ms, label) {
 }
 
 function startStubServer(handler) {
+  let nextConnId = 0;
+  const sockInfo = new WeakMap();
+  const meConns = [];
   const server = http.createServer((req, res) => {
+    let info = sockInfo.get(req.socket);
+    if (!info) {
+      nextConnId += 1;
+      info = { id: nextConnId, reqs: 0 };
+      sockInfo.set(req.socket, info);
+    }
+    info.reqs += 1;
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/me' && meConns.length < 4) {
+      meConns.push(`${meConns.length + 1}:c${info.id}:${info.reqs > 1 ? 'reused' : 'fresh'}`);
+    }
     if (url.pathname.startsWith('/api/')) return handler(req, res, url);
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
     const file = path.join(DIST_DIR, rel);
@@ -47,6 +60,7 @@ function startStubServer(handler) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
     server,
     baseUrl: `http://127.0.0.1:${server.address().port}`,
+    getMeConnsSummary: () => (meConns.length ? meConns.join(',') : 'none'),
     close: async () => {
       server.closeAllConnections?.();
       await withTimeout(new Promise((r) => server.close(r)), 2000, 'stub server close').catch(() => {});
@@ -60,7 +74,13 @@ async function openIsolatedPage(browser, { failSet = false } = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   let pageErrorCount = 0;
+  let pwMeRequests = 0;
   page.on('pageerror', () => { pageErrorCount += 1; });
+  page.on('request', (req) => {
+    try {
+      if (new URL(req.url()).pathname === '/api/me') pwMeRequests += 1;
+    } catch {}
+  });
   await page.route('**/*', (route) => {
     const u = route.request().url();
     if (u.startsWith('http://127.0.0.1:') || u.startsWith('data:') || u.startsWith('blob:')) {
@@ -73,6 +93,20 @@ async function openIsolatedPage(browser, { failSet = false } = {}) {
   // - getPluginHeader('Preferences') reads win.Capacitor.PluginHeaders
   // - createPluginMethod routes rtype:'promise' methods to cap.nativePromise(pluginName, prop, options)
   await page.addInitScript(({ failSet }) => {
+    window.__diagFetchMe = 0;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = function wrappedFetch(...args) {
+      try {
+        const input = args[0];
+        const raw = typeof input === 'string'
+          ? input
+          : (input instanceof URL ? input.href : (input && typeof input.url === 'string' ? input.url : ''));
+        if (raw && new URL(raw, window.location.href).pathname === '/api/me') {
+          window.__diagFetchMe += 1;
+        }
+      } catch {}
+      return origFetch(...args);
+    };
     const store = new Map();
     const calls = { get: [], set: [], remove: [], nativePromiseCount: 0 };
     window.__prefsCalls = calls;
@@ -112,14 +146,20 @@ async function openIsolatedPage(browser, { failSet = false } = {}) {
       },
     };
   }, { failSet });
-  return { context, page, getPageErrorCount: () => pageErrorCount };
+  return {
+    context,
+    page,
+    getPageErrorCount: () => pageErrorCount,
+    getPwMeRequests: () => pwMeRequests,
+  };
 }
 
-async function logBoundedFailureDiag(stage, page, meCalls, getPageErrorCount) {
+async function logBoundedFailureDiag(stage, page, serverMeCalls, server, opened) {
   let uiState = 'eval_error';
   let getCount = -1;
   let setCount = -1;
   let removeCount = -1;
+  let fetchMe = -1;
   let bridgeRouted = 'unknown';
   try {
     const snap = await withTimeout(page.evaluate(() => {
@@ -133,6 +173,7 @@ async function logBoundedFailureDiag(stage, page, meCalls, getPageErrorCount) {
       else if (text.includes("Let's go")) state = 'onboarding';
       return {
         state,
+        fetchMe: typeof window.__diagFetchMe === 'number' ? window.__diagFetchMe : -1,
         getCount: c.get.length,
         setCount: c.set.length,
         removeCount: c.remove.length,
@@ -140,17 +181,58 @@ async function logBoundedFailureDiag(stage, page, meCalls, getPageErrorCount) {
       };
     }), 2000, 'failure diag');
     uiState = snap.state;
+    fetchMe = snap.fetchMe;
     getCount = snap.getCount;
     setCount = snap.setCount;
     removeCount = snap.removeCount;
     bridgeRouted = snap.bridgeRouted;
   } catch {}
-  const errCount = getPageErrorCount();
+  const errCount = opened.getPageErrorCount();
+  const pwMe = opened.getPwMeRequests();
   console.error(
-    `smoke_diag stage=${stage} me_calls=${meCalls} prefs_get=${getCount} prefs_set=${setCount} ` +
+    `smoke_diag stage=${stage} fetch_me=${fetchMe} pw_me=${pwMe} server_me=${serverMeCalls} ` +
+    `me_conns=${server.getMeConnsSummary()} prefs_get=${getCount} prefs_set=${setCount} ` +
     `prefs_remove=${removeCount} bridge_routed=${bridgeRouted} ui_state=${uiState} ` +
     `page_error_count=${errCount} page_error_seen=${errCount > 0 ? 'yes' : 'no'}`
   );
+}
+
+async function runInstrumentationControl(browser) {
+  let ctrlServerMe = 0;
+  const sc = await startStubServer((req, res, url) => {
+    if (url.pathname === '/api/me') {
+      ctrlServerMe += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (url.pathname === '/api/ctrl-blank') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><html><body>ctrl</body></html>');
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  let cc;
+  try {
+    const opened = await openIsolatedPage(browser, { failSet: false });
+    cc = opened.context;
+    const pc = opened.page;
+    const navRes = await pc.goto(`${sc.baseUrl}/api/ctrl-blank`);
+    assert.ok(navRes && navRes.status() === 200, 'calibration control navigation must return HTTP 200');
+    assert.ok((navRes.headers()['content-type'] || '').includes('text/html'), 'calibration control navigation must return HTML');
+    assert.equal(new URL(pc.url()).origin, sc.baseUrl, 'calibration control must stay same-origin');
+    await pc.evaluate(async () => {
+      await fetch('/api/me');
+      await fetch(new Request('/api/me'));
+    });
+    const fetchMe = await pc.evaluate(() => window.__diagFetchMe);
+    assert.equal(fetchMe, 2, 'calibration control must count string and Request fetch(/api/me)');
+    assert.equal(opened.getPwMeRequests(), 2, 'calibration control must count Playwright logical /api/me requests');
+    assert.equal(ctrlServerMe, 2, 'calibration control must count server /api/me arrivals');
+  } finally {
+    await closeQuiet(() => cc?.close());
+    await closeQuiet(() => sc.close());
+  }
 }
 
 async function closeQuiet(fn) {
@@ -163,6 +245,9 @@ async function main() {
   if (process.env.CHROMIUM_PATH) launchOpts.executablePath = process.env.CHROMIUM_PATH;
   const browser = await chromium.launch(launchOpts);
   try {
+    // 0. Non-vacuous calibration control for fetch / Playwright / server telemetry (isolated context & server)
+    await runInstrumentationControl(browser);
+
     // 1. Storage failure screen, loud Preferences.set assertion, & no online auto-retry
     let meCalls = 0;
     const secret = 'tok-synthetic-secret-value';
@@ -198,7 +283,7 @@ async function main() {
         }));
         assert.equal(meCalls, 1);
       } catch (err) {
-        await logBoundedFailureDiag('scenario1', p1, meCalls, opened.getPageErrorCount);
+        await logBoundedFailureDiag('scenario1', p1, meCalls, s1, opened);
         throw err;
       }
     } finally {
@@ -255,7 +340,7 @@ async function main() {
         await p2.getByRole('button', { name: "Let's go" }).waitFor();
         assert.equal(meCalls2, 2, 'no extra /me after onboarding');
       } catch (err) {
-        await logBoundedFailureDiag('scenario2', p2, meCalls2, opened.getPageErrorCount);
+        await logBoundedFailureDiag('scenario2', p2, meCalls2, s2, opened);
         throw err;
       }
     } finally {
@@ -291,7 +376,7 @@ async function main() {
         await withTimeout(retryArrived.promise, 5000, 'expired online retry /api/me');
         assert.equal(meCalls3, 2);
       } catch (err) {
-        await logBoundedFailureDiag('scenario3', p3, meCalls3, opened.getPageErrorCount);
+        await logBoundedFailureDiag('scenario3', p3, meCalls3, s3, opened);
         throw err;
       }
     } finally {
