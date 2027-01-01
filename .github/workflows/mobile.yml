@@ -226,10 +226,12 @@ jobs:
           APP=build/Build/Products/Debug-iphonesimulator/App.app
           echo "::notice::iOS simulator app $(du -sk $APP | cut -f1) KB, of which screens and pictures $(du -sk $APP/public | cut -f1) KB"
       - name: Start the server
+        id: ios-server
         run: |
           DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 30); do curl -sf http://localhost:3000/healthz >/dev/null && break; sleep 1; done
       - name: Run on a simulator and take a screenshot
+        id: ios-sim
         run: |
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
           xcrun simctl boot "$UDID"
@@ -239,12 +241,257 @@ jobs:
           sleep 20
           xcrun simctl io "$UDID" screenshot ios-screenshot.png
       - name: Check that the app reached the server
+        id: ios-check
         run: |
           node --input-type=module -e "
             import { DatabaseSync } from 'node:sqlite';
             const n = new DatabaseSync(process.env.RUNNER_TEMP + '/data/wavelength.db').prepare('SELECT COUNT(*) AS n FROM users').get().n;
             console.log('::notice::iOS app opened and reached the server (' + n + ' new player)');
             if (n < 1) { console.log('::error::The iOS app never reached the server'); process.exit(1); }"
+      - name: Collect post-gate iOS diagnostics
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          SERVER_OUTCOME: ${{ steps.ios-server.outcome }}
+          SIM_OUTCOME: ${{ steps.ios-sim.outcome }}
+          CHECK_OUTCOME: ${{ steps.ios-check.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, select, signal, subprocess, time
+
+          VALID_OUTCOMES = {"success", "failure", "cancelled", "skipped"}
+          def norm_outcome(name):
+              v = os.environ.get(name, "")
+              return v if v in VALID_OUTCOMES else "unknown"
+
+          def kill_bounded(p):
+              if p is None:
+                  return
+              try:
+                  os.killpg(p.pid, signal.SIGKILL)
+              except Exception:
+                  pass
+              try:
+                  p.wait(timeout=2)
+              except Exception:
+                  pass
+
+          def close_quiet(stream):
+              if stream is None:
+                  return
+              try:
+                  stream.close()
+              except Exception:
+                  pass
+
+          def run_capped(cmd, secs, max_bytes):
+              p = None
+              try:
+                  p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                  buf = bytearray()
+                  overflow = False
+                  fd = p.stdout.fileno()
+                  deadline = time.monotonic() + secs
+                  timed_out = False
+                  while True:
+                      rem = deadline - time.monotonic()
+                      if rem <= 0:
+                          timed_out = True
+                          break
+                      r, _, _ = select.select([fd], [], [], min(0.2, rem))
+                      if r:
+                          chunk = os.read(fd, 4096)
+                          if not chunk:
+                              break
+                          if len(buf) + len(chunk) > max_bytes:
+                              overflow = True
+                          elif not overflow:
+                              buf.extend(chunk)
+                  close_quiet(p.stdout)
+                  if timed_out:
+                      kill_bounded(p)
+                      return ("timed_out", 124, b"")
+                  rem = max(0.1, deadline - time.monotonic())
+                  try:
+                      rc = p.wait(timeout=rem)
+                  except subprocess.TimeoutExpired:
+                      kill_bounded(p)
+                      return ("timed_out", 124, b"")
+                  if overflow:
+                      return ("oversized_output", 125, b"")
+                  return ("ok" if rc == 0 else "nonzero_exit", rc, bytes(buf))
+              except Exception:
+                  return ("error", -1, b"")
+              finally:
+                  if p is not None:
+                      close_quiet(p.stdout)
+                      if p.poll() is None:
+                          kill_bounded(p)
+
+          def check_app_listed(udid, app_id, secs):
+              p = None
+              try:
+                  needle = app_id.encode()
+                  p = subprocess.Popen(
+                      ["xcrun", "simctl", "spawn", udid, "launchctl", "list"],
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+                  )
+                  fd = p.stdout.fileno()
+                  deadline = time.monotonic() + secs
+                  tail = b""
+                  found = False
+                  timed_out = False
+                  while True:
+                      rem = deadline - time.monotonic()
+                      if rem <= 0:
+                          timed_out = True
+                          break
+                      r, _, _ = select.select([fd], [], [], min(0.2, rem))
+                      if r:
+                          chunk = os.read(fd, 4096)
+                          if not chunk:
+                              break
+                          if not found and needle:
+                              win = tail + chunk
+                              if needle in win:
+                                  found = True
+                              tail = win[-len(needle):]
+                  close_quiet(p.stdout)
+                  if timed_out:
+                      kill_bounded(p)
+                      return "timed_out"
+                  rem = max(0.1, deadline - time.monotonic())
+                  try:
+                      rc = p.wait(timeout=rem)
+                  except subprocess.TimeoutExpired:
+                      kill_bounded(p)
+                      return "timed_out"
+                  if found:
+                      return "listed"
+                  return "not_listed" if rc == 0 else "error"
+              except Exception:
+                  return "error"
+              finally:
+                  if p is not None:
+                      close_quiet(p.stdout)
+                      if p.poll() is None:
+                          kill_bounded(p)
+
+          results = {
+              "diag_status": "ok",
+              "server_step": "unknown",
+              "sim_step": "unknown",
+              "check_step": "unknown",
+              "healthz_probe": "error",
+              "healthz_http": "000",
+              "healthz_ok": "no",
+              "db_file": "error",
+              "db_status": "error",
+              "db_count": -1,
+              "screenshot_file": "error",
+              "any_booted_ios_sim": "error",
+              "app_in_first_booted_sim": "skipped",
+          }
+
+          try:
+              results["server_step"] = norm_outcome("SERVER_OUTCOME")
+              results["sim_step"] = norm_outcome("SIM_OUTCOME")
+              results["check_step"] = norm_outcome("CHECK_OUTCOME")
+
+              try:
+                  h_state, _, h_out = run_capped(
+                      ["curl", "--connect-timeout", "3", "--max-time", "5", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://localhost:3000/healthz"],
+                      6, 16,
+                  )
+                  h_txt = h_out.decode("ascii", errors="ignore").strip()
+                  code = h_txt if re.fullmatch(r"[0-9]{3}", h_txt) else "000"
+                  results["healthz_probe"] = h_state if h_state in {"ok", "nonzero_exit", "timed_out", "oversized_output"} else "error"
+                  results["healthz_http"] = code
+                  results["healthz_ok"] = "yes" if h_state == "ok" and 200 <= int(code) <= 299 else "no"
+              except Exception:
+                  results["healthz_probe"] = "error"
+
+              try:
+                  db_path = os.path.join(os.environ.get("RUNNER_TEMP", ""), "data", "wavelength.db")
+                  results["db_file"] = "present" if os.path.isfile(db_path) else "absent"
+                  if results["db_file"] == "absent":
+                      results["db_status"] = "absent"
+                  else:
+                      js = (
+                          "import { DatabaseSync } from 'node:sqlite';"
+                          "const db = new DatabaseSync(process.env.RUNNER_TEMP + '/data/wavelength.db', { readOnly: true });"
+                          "try { console.log('count=' + db.prepare('SELECT COUNT(*) AS n FROM users').get().n); } finally { db.close(); }"
+                      )
+                      d_state, _, d_out = run_capped(["node", "--input-type=module", "-e", js], 5, 64)
+                      if d_state == "ok":
+                          m = re.fullmatch(r"count=([0-9]+)", d_out.decode("ascii", errors="ignore").strip())
+                          if m:
+                              results["db_status"] = "count"
+                              results["db_count"] = int(m.group(1))
+                          else:
+                              results["db_status"] = "invalid_output"
+                      else:
+                          results["db_status"] = d_state
+              except Exception:
+                  results["db_status"] = "error"
+
+              try:
+                  shot_path = "ios-screenshot.png"
+                  if not os.path.isfile(shot_path):
+                      results["screenshot_file"] = "absent"
+                  else:
+                      results["screenshot_file"] = "nonempty" if os.path.getsize(shot_path) > 0 else "empty"
+              except Exception:
+                  results["screenshot_file"] = "error"
+
+              booted_udid = None
+              try:
+                  s_state, _, s_out = run_capped(["xcrun", "simctl", "list", "devices", "booted", "-j"], 10, 262144)
+                  if s_state == "ok":
+                      devices = json.loads(s_out.decode("utf-8", errors="strict")).get("devices", {})
+                      for runtime, items in devices.items():
+                          if "iOS" in runtime:
+                              for item in items:
+                                  if isinstance(item, dict) and item.get("state") == "Booted" and isinstance(item.get("udid"), str):
+                                      booted_udid = item["udid"]
+                                      break
+                          if booted_udid:
+                              break
+                      results["any_booted_ios_sim"] = "yes" if booted_udid else "no"
+                  else:
+                      results["any_booted_ios_sim"] = s_state
+              except Exception:
+                  results["any_booted_ios_sim"] = "invalid_output"
+
+              try:
+                  app_id = os.environ.get("APP_ID", "")
+                  if booted_udid and app_id:
+                      results["app_in_first_booted_sim"] = check_app_listed(booted_udid, app_id, 10)
+                  else:
+                      results["app_in_first_booted_sim"] = "skipped"
+              except Exception:
+                  results["app_in_first_booted_sim"] = "error"
+          except Exception:
+              results["diag_status"] = "exception"
+          finally:
+              for k in [
+                  "diag_status",
+                  "server_step",
+                  "sim_step",
+                  "check_step",
+                  "healthz_probe",
+                  "healthz_http",
+                  "healthz_ok",
+                  "db_file",
+                  "db_status",
+                  "db_count",
+                  "screenshot_file",
+                  "any_booted_ios_sim",
+                  "app_in_first_booted_sim",
+              ]:
+                  print(f"ios_diag {k}={results[k]}")
+          PY
       - uses: actions/upload-artifact@v7
         if: always()
         with:
