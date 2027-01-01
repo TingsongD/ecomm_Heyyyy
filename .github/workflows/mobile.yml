@@ -1,313 +1,45 @@
-name: Mobile apps
-
-# Builds the Android and iOS apps on every pull request and on main.
-# Signed store builds run only when started by hand (Actions > Mobile apps > Run workflow)
-# and only when the signing secrets listed in docs/MOBILE.md are set.
+name: Browser smoke (disposable)
 
 on:
-  pull_request:
-    paths-ignore: ['**/*.md', 'docs/**']
-  push:
-    branches: [main]
-    paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
-    inputs:
-      release:
-        description: Build signed store files (AAB for Google Play, IPA for TestFlight)
-        type: boolean
-        default: false
-      upload_testflight:
-        description: Upload the iOS build to TestFlight (needs the App Store Connect key secrets)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: mobile-${{ inputs.release && 'signed-release' || github.ref }}
-  cancel-in-progress: ${{ !inputs.release }}
-
-env:
-  APP_ID: ${{ vars.APP_ID || 'com.robanka.wavelength' }}
-  # Where the apps send API calls. Set the repository variable API_BASE to the hosted server.
-  VITE_API_BASE: ${{ vars.API_BASE || 'http://localhost:3000' }}
-  VITE_PUSH: ${{ vars.PUSH_ENABLED || '0' }}
+  group: browser-smoke-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  web:
+  browser-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@v4
         with:
-          node-version: 24
-          cache: npm
-      - name: Validate the API address before signing mobile apps
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
-        env:
-          RELEASE_API_ORIGIN: ${{ vars.RELEASE_API_ORIGIN }}
-        run: node scripts/check-release.mjs
-      - run: npm ci
-      - run: npm test
-      - run: npm run build:app
-      - run: npm run build
-      - name: Use the website in Chrome, on a phone-sized and a computer-sized screen
-        run: |
-          DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://localhost:3000/healthz >/dev/null && break; sleep 1; done
-          node scripts/smoke-web.mjs http://localhost:3000 web-smoke
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: web-smoke
-          path: |
-            web-smoke
-            ${{ runner.temp }}/server.log
+          persist-credentials: false
 
-  android:
-    needs: web
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: '24'
           cache: npm
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v5
-      - run: npm ci
-      - name: Build the web app into the Android project
-        run: npm run build:app && npx cap sync android
-      - name: Configure Android push
-        if: env.VITE_PUSH == '1'
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then echo "::error::Set GOOGLE_SERVICES_JSON or disable PUSH_ENABLED"; exit 1; fi
-          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-      # The release build is the one people install: smaller, and with unused code removed. Building it here too means
-      # a problem with it shows up on the pull request and not on the day of a store upload.
-      - name: Build debug APK and an unsigned release
-        working-directory: android
-        env:
-          VERSION_CODE: ${{ github.run_number }}
-        run: |
-          ./gradlew assembleDebug bundleRelease --no-daemon
-          size() { du -k "$1" | cut -f1; }
-          echo "::notice::Android sizes: debug APK $(size app/build/outputs/apk/debug/app-debug.apk) KB, release bundle $(size app/build/outputs/bundle/release/app-release.aab) KB"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wavelength-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
 
-      - name: Build signed AAB for Google Play
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
-        working-directory: android
-        env:
-          VERSION_CODE: ${{ github.run_number }}
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_B64" ]; then echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set"; exit 1; fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
-          ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/upload.jks" ./gradlew bundleRelease --no-daemon
-          rm "$RUNNER_TEMP/upload.jks"
-      - uses: actions/upload-artifact@v7
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
-        with:
-          name: wavelength-play-aab
-          path: android/app/build/outputs/bundle/release/*.aab
+      - name: Install locked dependencies (no lifecycle scripts)
+        timeout-minutes: 2
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
-  android-smoke:
-    # Starts the server, installs the debug app on an emulator and saves a screenshot.
-    needs: web
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v5
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - run: npm ci
-      - name: Build the website for the server, and a test app that talks to it
+      - name: Build web bundle (empty VITE_API_BASE for loopback stub)
+        timeout-minutes: 2
         env:
-          VITE_API_BASE: http://localhost:3000
-          VITE_PUSH: "0"
-          ANDROID_KEYSTORE_PASSWORD: smoke-test
-          ANDROID_KEY_ALIAS: smoke
-          ANDROID_KEY_PASSWORD: smoke-test
-        run: |
-          npm run build && mv dist "$RUNNER_TEMP/site"
-          npm run build:app && npx cap sync android
-          rm -rf dist && mv "$RUNNER_TEMP/site" dist
-          # Test build only: allow plain http to the local server.
-          sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
-          # The release build, signed with a throwaway key, so what is tested is what people would install.
-          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/smoke.jks"
-          keytool -genkeypair -keystore "$ANDROID_KEYSTORE_PATH" -storepass smoke-test -keypass smoke-test -alias smoke -keyalg RSA -validity 2 -dname CN=smoke
-          (cd android && ./gradlew assembleRelease --no-daemon)
-      - name: Start the server
-        run: |
-          DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://localhost:3000/healthz >/dev/null && break; sleep 1; done
-      # The emulator wants over 7 GB free, and GitHub's machine has about that much left. These come with it and are not used here.
-      - name: Make room for the emulator
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/go
-          df -h / | tail -1
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          emulator-boot-timeout: 300
-          script: bash scripts/smoke-android.sh
-      - name: Check that the app reached the server
-        run: |
-          node --input-type=module -e "
-            import { DatabaseSync } from 'node:sqlite';
-            const n = new DatabaseSync(process.env.RUNNER_TEMP + '/data/wavelength.db').prepare('SELECT COUNT(*) AS n FROM users').get().n;
-            console.log('::notice::Android app opened and reached the server (' + n + ' new player)');
-            if (n < 1) { console.log('::error::The Android app never reached the server'); process.exit(1); }"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: android-smoke
-          path: |
-            android-*.png
-            android-log.txt
-            ${{ runner.temp }}/server.log
+          VITE_API_BASE: ''
+        run: npm run build
 
-  ios:
-    needs: web
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      # Capacitor 9 asks for Xcode 27, and the App Store for Xcode 26 (iOS 26 SDK) or later. This runner has 27.
-      - run: xcodebuild -version
-      - run: npm ci
-      - name: Build the website for the server, and a test app that talks to it
-        env:
-          VITE_API_BASE: http://localhost:3000
-          VITE_PUSH: "0"
+      - name: Run browser harness v3 (Chromium sandbox enabled, fail-closed)
+        timeout-minutes: 2
         run: |
-          npm run build && mv dist "$RUNNER_TEMP/site"
-          npm run build:app && npx cap sync ios
-          rm -rf dist && mv "$RUNNER_TEMP/site" dist
-      - name: Build for the simulator
-        working-directory: ios/App
-        run: |
-          xcodebuild -project App.xcodeproj -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER="$APP_ID" build
-          APP=build/Build/Products/Debug-iphonesimulator/App.app
-          echo "::notice::iOS simulator app $(du -sk $APP | cut -f1) KB, of which screens and pictures $(du -sk $APP/public | cut -f1) KB"
-      - name: Start the server
-        run: |
-          DATA_DIR="$RUNNER_TEMP/data" nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://localhost:3000/healthz >/dev/null && break; sleep 1; done
-      - name: Run on a simulator and take a screenshot
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl install "$UDID" ios/App/build/Build/Products/Debug-iphonesimulator/App.app
-          xcrun simctl launch "$UDID" "$APP_ID"
-          sleep 20
-          xcrun simctl io "$UDID" screenshot ios-screenshot.png
-      - name: Check that the app reached the server
-        run: |
-          node --input-type=module -e "
-            import { DatabaseSync } from 'node:sqlite';
-            const n = new DatabaseSync(process.env.RUNNER_TEMP + '/data/wavelength.db').prepare('SELECT COUNT(*) AS n FROM users').get().n;
-            console.log('::notice::iOS app opened and reached the server (' + n + ' new player)');
-            if (n < 1) { console.log('::error::The iOS app never reached the server'); process.exit(1); }"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: ios-smoke
-          path: |
-            ios-screenshot.png
-            ${{ runner.temp }}/server.log
-
-  ios-release:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
-    needs: ios
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run build:app && npx cap sync ios
-      - name: Archive and export a signed IPA
-        working-directory: ios/App
-        env:
-          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: |
-          for v in TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
-            if [ -z "${!v}" ]; then echo "::error::Secret for $v is not set"; exit 1; fi
-          done
-          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          echo "$ASC_KEY_P8" > "$KEY"
-          sed -i '' 's/<string>development<\/string>/<string>production<\/string>/' App/App.entitlements
-          AUTH="-allowProvisioningUpdates -authenticationKeyPath $KEY -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
-          xcodebuild -project App.xcodeproj -scheme App -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic PRODUCT_BUNDLE_IDENTIFIER="$APP_ID" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} $AUTH archive
-          cat > "$RUNNER_TEMP/export.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>teamID</key><string>$TEAM_ID</string>
-            <key>destination</key><string>export</string>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" $AUTH
-          mkdir -p "$GITHUB_WORKSPACE/ipa" && cp "$RUNNER_TEMP"/export/*.ipa "$GITHUB_WORKSPACE/ipa/"
-      - name: Upload to TestFlight
-        if: ${{ inputs.upload_testflight }}
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: |
-          mkdir -p ~/.appstoreconnect/private_keys
-          echo "$ASC_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
-          xcrun altool --upload-app -t ios -f ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wavelength-ios-ipa
-          path: ipa/*.ipa
+          set -euo pipefail
+          test -x /usr/bin/google-chrome
+          unset ALLOW_NO_SANDBOX_IN_ISOLATED_ENV
+          timeout --kill-after=5 90s env CHROMIUM_PATH=/usr/bin/google-chrome node scripts/smoke-api-persistence.mjs

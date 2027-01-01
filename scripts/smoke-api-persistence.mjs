@@ -1,0 +1,231 @@
+// Draft-only browser integration test harness for aa8826e + api-persistence-v5.
+// Uses only already-locked playwright-core + built dist/ over 127.0.0.1 (no external network).
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+
+const DIST_DIR = path.resolve(process.cwd(), 'dist');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json',
+  '.woff2': 'font/woff2',
+};
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`Timed out waiting for ${label}`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+function startStubServer(handler) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname.startsWith('/api/')) return handler(req, res, url);
+    const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
+    const file = path.join(DIST_DIR, rel);
+    if (!file.startsWith(DIST_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      res.writeHead(404);
+      return res.end();
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+    server,
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    close: async () => {
+      server.closeAllConnections?.();
+      await withTimeout(new Promise((r) => server.close(r)), 2000, 'stub server close').catch(() => {});
+    },
+  })));
+}
+
+async function openIsolatedPage(browser, { failSet = false } = {}) {
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.route('**/*', (route) => {
+    const u = route.request().url();
+    if (u.startsWith('http://127.0.0.1:') || u.startsWith('data:') || u.startsWith('blob:')) {
+      return route.continue();
+    }
+    return route.abort();
+  });
+  // Verified against locked @capacitor/core@9.2.0: getPlatform() reads CapacitorCustomPlatform.name
+  // and registerPlugin('Preferences') routes through CapacitorCustomPlatform.plugins.Preferences.
+  await page.addInitScript(({ failSet }) => {
+    const store = new Map();
+    const calls = { get: [], set: [], remove: [] };
+    window.__prefsCalls = calls;
+    const prefs = {
+      get: async ({ key }) => {
+        calls.get.push(key);
+        return { value: store.has(key) ? store.get(key) : null };
+      },
+      set: async ({ key, value }) => {
+        calls.set.push({ key, value });
+        if (failSet) throw new Error('synthetic disk full');
+        store.set(key, value);
+      },
+      remove: async ({ key }) => {
+        calls.remove.push(key);
+        store.delete(key);
+      },
+    };
+    window.CapacitorCustomPlatform = {
+      name: 'ios',
+      plugins: { Preferences: prefs },
+    };
+  }, { failSet });
+  return { context, page };
+}
+
+async function closeQuiet(fn) {
+  try { await fn(); } catch {}
+}
+
+async function main() {
+  const args = ['--disable-dev-shm-usage'];
+  const launchOpts = { headless: true, chromiumSandbox: true, args };
+  if (process.env.CHROMIUM_PATH) launchOpts.executablePath = process.env.CHROMIUM_PATH;
+  const browser = await chromium.launch(launchOpts);
+  try {
+    // 1. Storage failure screen, loud Preferences.set assertion, & no online auto-retry
+    let meCalls = 0;
+    const secret = 'tok-synthetic-secret-value';
+    const s1 = await startStubServer((req, res, url) => {
+      if (url.pathname === '/api/me') {
+        meCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-WL-Token': secret });
+        return res.end(JSON.stringify({ me: { onboarded: false, playerId: 'p1', wallet: { now: Date.now() } }, interests: [], rules: { regenMs: 60000 } }));
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    let c1;
+    try {
+      const opened = await openIsolatedPage(browser, { failSet: true });
+      c1 = opened.context;
+      const p1 = opened.page;
+      await p1.goto(s1.baseUrl);
+      await p1.getByRole('heading', { name: 'Sign-in could not be saved' }).waitFor();
+      const prefsCalls = await p1.evaluate(() => window.__prefsCalls);
+      assert.equal(prefsCalls.set.length, 1, 'real saveToken -> Preferences.set path must be called');
+      assert.deepEqual(prefsCalls.set[0], { key: 'wl-token', value: secret });
+      assert.equal(await p1.getByRole('button', { name: 'Try again' }).count(), 0);
+      assert.equal(await p1.getByRole('button', { name: 'Start a separate profile' }).count(), 0);
+      const text = await p1.locator('main').innerText();
+      assert.equal(text.includes(secret), false);
+      assert.equal(text.includes('synthetic disk full'), false);
+      await p1.evaluate(() => new Promise((r) => {
+        window.dispatchEvent(new Event('online'));
+        requestAnimationFrame(() => setTimeout(r, 100));
+      }));
+      assert.equal(meCalls, 1);
+    } finally {
+      await closeQuiet(() => c1?.close());
+      await closeQuiet(() => s1.close());
+    }
+
+    // 2. Non-vacuous overlapping start() triggers with deterministic server-arrival sync
+    let meCalls2 = 0;
+    let releaseSecond = null;
+    const secondArrived = deferred();
+    const s2 = await startStubServer((req, res, url) => {
+      if (url.pathname === '/api/me') {
+        meCalls2 += 1;
+        if (meCalls2 === 1) {
+          req.socket.destroy();
+          return;
+        }
+        if (meCalls2 === 2) {
+          secondArrived.resolve();
+          releaseSecond = () => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ me: { onboarded: false, playerId: 'p2', wallet: { now: Date.now() } }, interests: [], rules: { regenMs: 60000 } }));
+            }
+          };
+          return;
+        }
+        res.writeHead(500);
+        return res.end();
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    let c2;
+    try {
+      const opened = await openIsolatedPage(browser, { failSet: false });
+      c2 = opened.context;
+      const p2 = opened.page;
+      await p2.goto(s2.baseUrl);
+      await p2.getByRole('heading', { name: "Can't reach Wavelength" }).waitFor();
+      assert.equal(meCalls2, 1);
+      await p2.evaluate(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Try again');
+        btn.click();
+        btn.click();
+        window.dispatchEvent(new Event('online'));
+      });
+      await withTimeout(secondArrived.promise, 5000, 'second /api/me arrival');
+      await p2.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 100))));
+      assert.equal(meCalls2, 2, 'single-flight guard must allow exactly one retry /me');
+      releaseSecond?.();
+      await p2.getByRole('button', { name: "Let's go" }).waitFor();
+    } finally {
+      releaseSecond?.();
+      await closeQuiet(() => c2?.close());
+      await closeQuiet(() => s2.close());
+    }
+
+    // 3. Preserved 401 expired screen + controls + deterministic online retry arrival
+    let meCalls3 = 0;
+    const retryArrived = deferred();
+    const s3 = await startStubServer((req, res, url) => {
+      if (url.pathname === '/api/me') {
+        meCalls3 += 1;
+        if (meCalls3 === 2) retryArrived.resolve();
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Expired' }));
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    let c3;
+    try {
+      const opened = await openIsolatedPage(browser, { failSet: false });
+      c3 = opened.context;
+      const p3 = opened.page;
+      await p3.goto(s3.baseUrl);
+      await p3.getByRole('heading', { name: 'Sign-in unavailable' }).waitFor();
+      assert.equal(await p3.getByRole('button', { name: 'Try again' }).count(), 1);
+      assert.equal(await p3.getByRole('button', { name: 'Start a separate profile' }).count(), 1);
+      await p3.evaluate(() => window.dispatchEvent(new Event('online')));
+      await withTimeout(retryArrived.promise, 5000, 'expired online retry /api/me');
+      assert.equal(meCalls3, 2);
+    } finally {
+      await closeQuiet(() => c3?.close());
+      await closeQuiet(() => s3.close());
+    }
+  } finally {
+    await closeQuiet(() => browser.close());
+  }
+}
+
+main();
