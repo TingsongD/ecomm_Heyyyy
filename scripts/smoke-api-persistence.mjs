@@ -59,6 +59,8 @@ async function openIsolatedPage(browser, { failSet = false } = {}) {
   context.setDefaultTimeout(10000);
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
+  let pageErrorCount = 0;
+  page.on('pageerror', () => { pageErrorCount += 1; });
   await page.route('**/*', (route) => {
     const u = route.request().url();
     if (u.startsWith('http://127.0.0.1:') || u.startsWith('data:') || u.startsWith('blob:')) {
@@ -66,11 +68,13 @@ async function openIsolatedPage(browser, { failSet = false } = {}) {
     }
     return route.abort();
   });
-  // Verified against locked @capacitor/core@9.2.0: getPlatform() reads CapacitorCustomPlatform.name
-  // and registerPlugin('Preferences') routes through CapacitorCustomPlatform.plugins.Preferences.
+  // Verified against locked @capacitor/core@9.2.0 (package/dist/index.js):
+  // - getPlatform() reads win.CapacitorCustomPlatform.name -> 'ios' (isNativePlatform() === true)
+  // - getPluginHeader('Preferences') reads win.Capacitor.PluginHeaders
+  // - createPluginMethod routes rtype:'promise' methods to cap.nativePromise(pluginName, prop, options)
   await page.addInitScript(({ failSet }) => {
     const store = new Map();
-    const calls = { get: [], set: [], remove: [] };
+    const calls = { get: [], set: [], remove: [], nativePromiseCount: 0 };
     window.__prefsCalls = calls;
     const prefs = {
       get: async ({ key }) => {
@@ -87,12 +91,66 @@ async function openIsolatedPage(browser, { failSet = false } = {}) {
         store.delete(key);
       },
     };
-    window.CapacitorCustomPlatform = {
-      name: 'ios',
-      plugins: { Preferences: prefs },
+    window.CapacitorCustomPlatform = { name: 'ios' };
+    window.Capacitor = {
+      PluginHeaders: [
+        {
+          name: 'Preferences',
+          methods: [
+            { name: 'get', rtype: 'promise' },
+            { name: 'set', rtype: 'promise' },
+            { name: 'remove', rtype: 'promise' },
+          ],
+        },
+      ],
+      nativePromise: async (pluginName, methodName, options) => {
+        if (pluginName === 'Preferences' && typeof prefs[methodName] === 'function') {
+          calls.nativePromiseCount += 1;
+          return prefs[methodName](options || {});
+        }
+        throw new Error(`Unstubbed native plugin method: ${pluginName}.${methodName}`);
+      },
     };
   }, { failSet });
-  return { context, page };
+  return { context, page, getPageErrorCount: () => pageErrorCount };
+}
+
+async function logBoundedFailureDiag(stage, page, meCalls, getPageErrorCount) {
+  let uiState = 'eval_error';
+  let getCount = -1;
+  let setCount = -1;
+  let removeCount = -1;
+  let bridgeRouted = 'unknown';
+  try {
+    const snap = await withTimeout(page.evaluate(() => {
+      const c = window.__prefsCalls || { get: [], set: [], remove: [], nativePromiseCount: 0 };
+      const text = document.body ? document.body.innerText : '';
+      let state = 'other';
+      if (text.includes('Sign-in could not be saved')) state = 'storage_heading';
+      else if (text.includes('Could not read your saved sign-in')) state = 'restore_failed';
+      else if (text.includes("Can't reach Wavelength")) state = 'offline_heading';
+      else if (text.includes('Sign-in unavailable')) state = 'expired_heading';
+      else if (text.includes("Let's go")) state = 'onboarding';
+      return {
+        state,
+        getCount: c.get.length,
+        setCount: c.set.length,
+        removeCount: c.remove.length,
+        bridgeRouted: c.nativePromiseCount > 0 ? 'native_promise' : 'not_routed',
+      };
+    }), 2000, 'failure diag');
+    uiState = snap.state;
+    getCount = snap.getCount;
+    setCount = snap.setCount;
+    removeCount = snap.removeCount;
+    bridgeRouted = snap.bridgeRouted;
+  } catch {}
+  const errCount = getPageErrorCount();
+  console.error(
+    `smoke_diag stage=${stage} me_calls=${meCalls} prefs_get=${getCount} prefs_set=${setCount} ` +
+    `prefs_remove=${removeCount} bridge_routed=${bridgeRouted} ui_state=${uiState} ` +
+    `page_error_count=${errCount} page_error_seen=${errCount > 0 ? 'yes' : 'no'}`
+  );
 }
 
 async function closeQuiet(fn) {
@@ -122,21 +180,27 @@ async function main() {
       const opened = await openIsolatedPage(browser, { failSet: true });
       c1 = opened.context;
       const p1 = opened.page;
-      await p1.goto(s1.baseUrl);
-      await p1.getByRole('heading', { name: 'Sign-in could not be saved' }).waitFor();
-      const prefsCalls = await p1.evaluate(() => window.__prefsCalls);
-      assert.equal(prefsCalls.set.length, 1, 'real saveToken -> Preferences.set path must be called');
-      assert.deepEqual(prefsCalls.set[0], { key: 'wl-token', value: secret });
-      assert.equal(await p1.getByRole('button', { name: 'Try again' }).count(), 0);
-      assert.equal(await p1.getByRole('button', { name: 'Start a separate profile' }).count(), 0);
-      const text = await p1.locator('main').innerText();
-      assert.equal(text.includes(secret), false);
-      assert.equal(text.includes('synthetic disk full'), false);
-      await p1.evaluate(() => new Promise((r) => {
-        window.dispatchEvent(new Event('online'));
-        requestAnimationFrame(() => setTimeout(r, 100));
-      }));
-      assert.equal(meCalls, 1);
+      try {
+        await p1.goto(s1.baseUrl);
+        await p1.getByRole('heading', { name: 'Sign-in could not be saved' }).waitFor();
+        const prefsCalls = await p1.evaluate(() => window.__prefsCalls);
+        assert.equal(prefsCalls.nativePromiseCount >= 2, true, 'Preferences get/set must route through nativePromise');
+        assert.equal(prefsCalls.set.length, 1, 'real saveToken -> Preferences.set path must be called');
+        assert.deepEqual(prefsCalls.set[0], { key: 'wl-token', value: secret });
+        assert.equal(await p1.getByRole('button', { name: 'Try again' }).count(), 0);
+        assert.equal(await p1.getByRole('button', { name: 'Start a separate profile' }).count(), 0);
+        const text = await p1.locator('main').innerText();
+        assert.equal(text.includes(secret), false);
+        assert.equal(text.includes('synthetic disk full'), false);
+        await p1.evaluate(() => new Promise((r) => {
+          window.dispatchEvent(new Event('online'));
+          requestAnimationFrame(() => setTimeout(r, 100));
+        }));
+        assert.equal(meCalls, 1);
+      } catch (err) {
+        await logBoundedFailureDiag('scenario1', p1, meCalls, opened.getPageErrorCount);
+        throw err;
+      }
     } finally {
       await closeQuiet(() => c1?.close());
       await closeQuiet(() => s1.close());
@@ -174,20 +238,26 @@ async function main() {
       const opened = await openIsolatedPage(browser, { failSet: false });
       c2 = opened.context;
       const p2 = opened.page;
-      await p2.goto(s2.baseUrl);
-      await p2.getByRole('heading', { name: "Can't reach Wavelength" }).waitFor();
-      assert.equal(meCalls2, 1);
-      await p2.evaluate(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Try again');
-        btn.click();
-        btn.click();
-        window.dispatchEvent(new Event('online'));
-      });
-      await withTimeout(secondArrived.promise, 5000, 'second /api/me arrival');
-      await p2.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 100))));
-      assert.equal(meCalls2, 2, 'single-flight guard must allow exactly one retry /me');
-      releaseSecond?.();
-      await p2.getByRole('button', { name: "Let's go" }).waitFor();
+      try {
+        await p2.goto(s2.baseUrl);
+        await p2.getByRole('heading', { name: "Can't reach Wavelength" }).waitFor();
+        assert.equal(meCalls2, 1);
+        await p2.evaluate(() => {
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Try again');
+          btn.click();
+          btn.click();
+          window.dispatchEvent(new Event('online'));
+        });
+        await withTimeout(secondArrived.promise, 5000, 'second /api/me arrival');
+        await p2.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 100))));
+        assert.equal(meCalls2, 2, 'single-flight guard must allow exactly one retry /me');
+        releaseSecond?.();
+        await p2.getByRole('button', { name: "Let's go" }).waitFor();
+        assert.equal(meCalls2, 2, 'no extra /me after onboarding');
+      } catch (err) {
+        await logBoundedFailureDiag('scenario2', p2, meCalls2, opened.getPageErrorCount);
+        throw err;
+      }
     } finally {
       releaseSecond?.();
       await closeQuiet(() => c2?.close());
@@ -212,13 +282,18 @@ async function main() {
       const opened = await openIsolatedPage(browser, { failSet: false });
       c3 = opened.context;
       const p3 = opened.page;
-      await p3.goto(s3.baseUrl);
-      await p3.getByRole('heading', { name: 'Sign-in unavailable' }).waitFor();
-      assert.equal(await p3.getByRole('button', { name: 'Try again' }).count(), 1);
-      assert.equal(await p3.getByRole('button', { name: 'Start a separate profile' }).count(), 1);
-      await p3.evaluate(() => window.dispatchEvent(new Event('online')));
-      await withTimeout(retryArrived.promise, 5000, 'expired online retry /api/me');
-      assert.equal(meCalls3, 2);
+      try {
+        await p3.goto(s3.baseUrl);
+        await p3.getByRole('heading', { name: 'Sign-in unavailable' }).waitFor();
+        assert.equal(await p3.getByRole('button', { name: 'Try again' }).count(), 1);
+        assert.equal(await p3.getByRole('button', { name: 'Start a separate profile' }).count(), 1);
+        await p3.evaluate(() => window.dispatchEvent(new Event('online')));
+        await withTimeout(retryArrived.promise, 5000, 'expired online retry /api/me');
+        assert.equal(meCalls3, 2);
+      } catch (err) {
+        await logBoundedFailureDiag('scenario3', p3, meCalls3, opened.getPageErrorCount);
+        throw err;
+      }
     } finally {
       await closeQuiet(() => c3?.close());
       await closeQuiet(() => s3.close());
